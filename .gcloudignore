@@ -1,0 +1,22 @@
+# Exclude VCS, secrets, caches, and build artifacts unnecessary for Cloud Run runtime
+.git/
+.gitignore
+.env
+.env.*
+!.env.example
+.venv/
+venv/
+__pycache__/
+*.pyc
+.next/cache/
+node_modules/.cache/
+client/node_modules/.cache/
+server/node_modules/.cache/
+.cache/
+.turbo/
+coverage/
+*.map
+*.d.ts
+*.tsbuildinfo
+*.log
+.DS_Store

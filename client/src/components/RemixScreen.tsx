@@ -1,0 +1,216 @@
+import { useState } from 'react';
+import { Check, Copy, Dices, PlusCircle, Sparkles } from 'lucide-react';
+import { REACTION_EMOJIS } from '../../../shared/genres.js';
+import type { RemixStory, RoomState } from '../../../shared/types.js';
+
+interface RemixScreenProps {
+  room: RoomState;
+  playerId: string;
+  remix: RemixStory;
+  onReRemix: () => void;
+  onNewRound: () => void;
+  onSendReaction: (emoji: string) => void;
+}
+
+export function RemixScreen({
+  room,
+  playerId,
+  remix,
+  onReRemix,
+  onNewRound,
+  onSendReaction,
+}: RemixScreenProps) {
+  const [copied, setCopied] = useState(false);
+
+  const me = room.players.find((p) => p.id === playerId);
+  const isHost = Boolean(me?.isHost);
+
+  const paragraphs = remix.body
+    .split(/\n{2,}/)
+    .map((p) => p.trim())
+    .filter(Boolean);
+
+  const handleCopyStory = async () => {
+    const text = [
+      `${remix.genre.emoji} ${remix.title} (${remix.genre.name} Remix)`,
+      '',
+      remix.body,
+      '',
+      `— Remixed from our 1-word popcorn story: "${remix.promptText}"`,
+    ].join('\n');
+    try {
+      await navigator.clipboard.writeText(text);
+      setCopied(true);
+      setTimeout(() => setCopied(false), 1800);
+    } catch {
+      // Ignore clipboard failure in restricted contexts
+    }
+  };
+
+  return (
+    <main className="reveal-layout">
+      <article className="card storybook-card" aria-live="polite">
+        <header
+          className="storybook-banner"
+          style={{
+            backgroundColor: remix.genre.color,
+            color: remix.genre.textColor,
+          }}
+        >
+          <div className="genre-pill-large">
+            <span style={{ fontSize: '1.5rem' }}>{remix.genre.emoji}</span>
+            <div>
+              <div>{remix.genre.name} Remix</div>
+              <div style={{ fontSize: '0.8rem', fontWeight: 600, opacity: 0.9 }}>
+                {remix.genre.tagline}
+              </div>
+            </div>
+          </div>
+
+          {remix.isStreaming ? (
+            <span className="streaming-badge">
+              <Sparkles size={15} />
+              Writing live...
+            </span>
+          ) : (
+            <span className="streaming-badge">
+              Round {remix.roundNumber} Complete
+            </span>
+          )}
+        </header>
+
+        <div className="storybook-body">
+          <h1 className="story-title">
+            {remix.title || `Crafting your ${remix.genre.name.toLowerCase()}...`}
+          </h1>
+
+          <div className="story-prose">
+            {paragraphs.length === 0 ? (
+              <p style={{ color: 'var(--ink-muted)', fontStyle: 'italic' }}>
+                Popping kernels and spinning the plot
+                <span className="typing-caret" aria-hidden="true" />
+              </p>
+            ) : (
+              paragraphs.map((para, idx) => (
+                <p key={idx}>
+                  {para}
+                  {remix.isStreaming && idx === paragraphs.length - 1 && (
+                    <span className="typing-caret" aria-hidden="true" />
+                  )}
+                </p>
+              ))
+            )}
+          </div>
+        </div>
+
+        <footer className="storybook-footer">
+          <div className="reaction-bar">
+            <span style={{ fontSize: '0.86rem', fontWeight: 800, color: 'var(--ink-secondary)' }}>
+              React live:
+            </span>
+            <div className="reaction-buttons">
+              {REACTION_EMOJIS.map((emoji) => (
+                <button
+                  key={emoji}
+                  type="button"
+                  className="reaction-btn"
+                  onClick={() => onSendReaction(emoji)}
+                  aria-label={`Send ${emoji} reaction`}
+                >
+                  {emoji}
+                </button>
+              ))}
+            </div>
+          </div>
+
+          <div className="reveal-actions-row">
+            {isHost ? (
+              <>
+                <button
+                  id="btn-re-remix"
+                  type="button"
+                  className="btn btn-coral"
+                  disabled={remix.isStreaming}
+                  onClick={onReRemix}
+                >
+                  <Dices size={19} />
+                  Spin &amp; Re-Remix Genre
+                </button>
+                <button
+                  id="btn-new-round"
+                  type="button"
+                  className="btn btn-primary"
+                  disabled={remix.isStreaming}
+                  onClick={onNewRound}
+                >
+                  <PlusCircle size={19} />
+                  New Popcorn Story
+                </button>
+              </>
+            ) : (
+              <span style={{ fontSize: '0.88rem', fontWeight: 700, color: 'var(--ink-secondary)' }}>
+                {remix.isStreaming
+                  ? 'Enjoy the live reveal!'
+                  : 'Waiting for host to re-remix or start a new round...'}
+              </span>
+            )}
+
+            <button
+              id="btn-copy-story"
+              type="button"
+              className="btn"
+              style={{ marginLeft: 'auto' }}
+              disabled={remix.isStreaming}
+              onClick={handleCopyStory}
+            >
+              {copied ? <Check size={17} /> : <Copy size={17} />}
+              {copied ? 'Copied Story!' : 'Copy Story'}
+            </button>
+          </div>
+        </footer>
+      </article>
+
+      <aside className="prompt-sidebar" aria-label="Original 1-word popcorn prompt">
+        <section className="card card-warm">
+          <h2 style={{ fontSize: '1.25rem', marginBottom: 6 }}>Original 1-Word Prompt</h2>
+          <p
+            style={{
+              margin: '0 0 14px',
+              fontSize: '0.84rem',
+              fontWeight: 600,
+              color: 'var(--ink-secondary)',
+            }}
+          >
+            Built word-by-word by the circle ({remix.words.length} words):
+          </p>
+
+          <div className="prompt-words-compact">
+            {remix.words.map((entry) => (
+              <span
+                key={entry.id}
+                className="prompt-word-tag"
+                style={{ '--word-color': entry.playerColor } as React.CSSProperties}
+                title={`Added by ${entry.playerName}`}
+              >
+                {entry.word}
+              </span>
+            ))}
+          </div>
+        </section>
+
+        {remix.isDemoMode && (
+          <div className="demo-callout">
+            <strong>Demo Storyteller Mode:</strong> Connect a Google Gemini API key to generate
+            bespoke AI stories.
+          </div>
+        )}
+
+        {remix.error && (
+          <div className="error-banner" role="status">
+            {remix.error}
+          </div>
+        )}
+      </aside>
+    </main>
+  );
+}
