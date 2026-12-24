@@ -18,24 +18,35 @@ export function isGeminiConfigured(): boolean {
 }
 
 function getModelName(): string {
-  return process.env.GEMINI_MODEL?.trim() || 'gemini-2.5-flash';
+  return process.env.GEMINI_MODEL?.trim() || 'models/gemini-3.5-flash-lite';
 }
 
-function buildDemoStory(promptText: string, genre: Genre): { title: string; body: string } {
-  const cleaned = promptText.trim().replace(/\s+/g, ' ');
-  const snippet = cleaned.length > 0 ? cleaned : 'A mysterious bucket of popcorn appeared at midnight.';
+function normalizePromptSentence(text: string): string {
+  const cleaned = text.trim().replace(/\s+/g, ' ');
+  if (!cleaned) return 'A mysterious bucket of popcorn burst to life at midnight.';
+  return /[.!?]["'”’)\]]*$/.test(cleaned) ? cleaned : `${cleaned}.`;
+}
+
+function pickSubjectWord(cleaned: string): string {
   const words = cleaned.split(/\s+/).filter(Boolean);
   const stopWords = new Set([
     'about',
     'after',
     'again',
     'always',
+    'around',
+    'because',
     'before',
+    'behind',
+    'between',
     'could',
+    'during',
     'every',
     'everybody',
     'everyone',
+    'inside',
     'never',
+    'outside',
     'really',
     'should',
     'somebody',
@@ -52,6 +63,7 @@ function buildDemoStory(promptText: string, genre: Genre): { title: string; body
     'where',
     'which',
     'while',
+    'without',
     'would',
   ]);
   const cleanedWords = words
@@ -62,113 +74,119 @@ function buildDemoStory(promptText: string, genre: Genre): { title: string; body
     cleanedWords[cleanedWords.length - 1] ||
     words[0]?.replace(/[^a-zA-Z'-]/g, '') ||
     'Popcorn';
-  const focalWord = picked[0].toUpperCase() + picked.slice(1).toLowerCase();
+  return picked[0].toUpperCase() + picked.slice(1).toLowerCase();
+}
+
+function buildDemoStory(promptText: string, genre: Genre): { title: string; body: string } {
+  const storyCore = normalizePromptSentence(promptText);
+  const focalWord = pickSubjectWord(storyCore);
+  const lowerCore = storyCore.charAt(0).toLowerCase() + storyCore.slice(1);
 
   const templates: Record<string, { title: string; paragraphs: string[] }> = {
     noir: {
-      title: `The Case of the Midnight ${focalWord}`,
+      title: `Shadows Over the ${focalWord}`,
       paragraphs: [
-        `Rain hammered my office window like a nervous informant looking for a deal. The neon sign across the street buzzed crimson when the whole mess started with one impossible rumor: "${snippet}" In this city, stories that strange only end two ways—empty pockets or a long night down at the precinct.`,
-        `I grabbed my trench coat and followed the trail past three smoky jazz clubs and a bakery that had no business being open at two in the morning. Every witness gave me the same sideways glance whenever I mentioned the ${focalWord.toLowerCase()}. Somebody powerful wanted the truth buried under a mountain of buttered alibis.`,
-        `By dawn, the fog lifted just enough to show who was really pulling the strings. I flicked my fedora, closed the case file, and smiled into the gray morning. The city never sleeps—especially not when a story this wild hits the streets.`,
+        `The streetlamps bled amber across the wet asphalt as it happened: ${storyCore} Not a soul on Fifth Street blinked—around here, trouble always showed up uninvited and left its footprints in the rain.`,
+        `Every second stretched like cheap cigar smoke while the chaos around the ${focalWord.toLowerCase()} spiraled out of control. Shadows lengthened against the brick walls, a saxophone wailed from a basement joint down the block, and nobody was walking away with clean hands tonight.`,
+        `By the time the fog rolled off the harbor, the whole affair had left its mark on the city's cold concrete. One glance back at the scene told the whole truth—some nights just refuse to stay quiet.`,
       ],
     },
     'space-opera': {
-      title: `Chronicles of the ${focalWord} Nebula`,
+      title: `Starfall of the ${focalWord}`,
       paragraphs: [
-        `Klaxons wailed across the bridge of the starship Halcyon as the holographic starchart flickered to life. Out near the outer rim, deep-space scanners had intercepted a transmission that defied every law of galactic physics: "${snippet}" Captain Vega leaned over the console, jaw set. "Prep the hyperdrive. If that signal is real, the entire sector is in for a bumpy ride."`,
-        `Three parsecs later, their hull skimmed past twin violet suns while rogue drones swarmed like metallic locusts. Chief Engineer Sol rerouted auxiliary power through the ${focalWord.toLowerCase()} array, sparks showering the deck as the ship banked impossibly hard through an asteroid trench.`,
-        `When the dust finally settled over the starfield, the crew watched in stunned silence as a golden wormhole bloomed ahead. Somewhere across the galaxy, a brand-new legend had just been broadcast on every frequency.`,
+        `Across the starlit expanse of the outer sector, alarms flashed violet as events erupted without warning: ${storyCore} The shockwave rattled every bulkhead in orbit, turning a routine voyage into an interstellar spectacle.`,
+        `Thrusters roared at full burn as the commotion surrounding the ${focalWord.toLowerCase()} tore straight across the nebula's shimmering dust lanes. Shield generators hummed, starlight bent around the hull, and the fate of the entire quadrant hung on the very next move.`,
+        `When the hyperdrive wake finally cleared, twin moons shone down on the aftermath—a moment so audacious it would be etched into the star-charts for centuries to come.`,
       ],
     },
     'gothic-horror': {
-      title: `The Haunting of ${focalWord} Manor`,
+      title: `Beneath the ${focalWord}`,
       paragraphs: [
-        `A bitter wind rattled the leaded glass of Blackwood Manor as thunder rolled across the moors. On the dusty parlor table lay a yellowed journal opened to a single, trembling inscription: "${snippet}" The candelabra flickered—once, twice—though every door had been bolted since sundown.`,
-        `Footsteps echoed down the portrait gallery, unhurried and impossibly light. Beneath the grand staircase, something stirred around the heirloom ${focalWord.toLowerCase()}, humming a lullaby no living soul had sung in two hundred years.`,
-        `At the stroke of midnight, the grand clock chimed thirteen. The shadows bowed politely, the hearth blazed emerald green, and the house settled back into silence—patiently waiting for its next curious guest.`,
+        `Thunder cracked above the ivy-choked gables at the exact instant it began: ${storyCore} Candles guttered along the stone corridor, casting tall, trembling silhouettes that seemed to lean closer with every heartbeat.`,
+        `A chill wind crept beneath the floorboards as the uncanny spectacle of the ${focalWord.toLowerCase()} deepened. Floorboards groaned, ancient portraits seemed to narrow their painted eyes, and the night air tasted faintly of storm-clouds and old secrets.`,
+        `As the distant bell tower tolled midnight, an eerie hush fell over the scene—leaving behind only the faintest shiver and a memory that refused to fade with the dawn.`,
       ],
     },
     'rom-com': {
-      title: `Love, Chaos, and One ${focalWord}`,
+      title: `Crazy Little Thing Called ${focalWord}`,
       paragraphs: [
-        `It was supposed to be a totally normal Tuesday in Manhattan—just an overpriced oat latte, a runaway umbrella, and zero emotional complications. Instead, fate collided at the crosswalk with the exact kind of absurd energy you can only sum up as: "${snippet}"`,
-        `Naturally, there was an immediate mix-up involving a borrowed sweater, a very opinionated best friend, and a high-stakes bet over the ${focalWord.toLowerCase()}. By Friday evening, half the neighborhood coffee shop was rooting for them while pretending to read newspapers.`,
-        `In the pouring rain outside Terminal 4, someone finally dropped their suitcase and laughed until they couldn't breathe. It wasn't the plan either of them had written down—which, of course, made it the best ending of all.`,
+        `Of all the wildly improbable Tuesdays to forget an umbrella, this one took the crown: ${storyCore} Half the sidewalk froze mid-latte, witnessing the kind of chaotic magic that only happens when nobody has a backup plan.`,
+        `Naturally, one thing snowballed straight into another around the ${focalWord.toLowerCase()}—witty banter flying faster than taxi cabs, timing so catastrophically bad it looped right back around to charming, and a crowd of strangers quietly rooting for a happy ending.`,
+        `By sunset, laughter had completely hijacked the whole disaster, proving that sometimes the messiest plot twists turn out to be the ones worth keeping.`,
       ],
     },
     'high-fantasy': {
-      title: `The Prophecy of the ${focalWord}`,
+      title: `Chronicle of the ${focalWord}`,
       paragraphs: [
-        `Long ago, the Elder Scribes of Valoria etched a baffling verse upon the silver stones of the citadel: "${snippet}" For seven centuries, wizards argued over what the omen could possibly mean—until the morning a reluctant tavern keeper stumbled straight into it.`,
-        `Armed with a crooked map, a sarcastic talking lantern, and the legendary ${focalWord.toLowerCase()}, the fellowship crossed the Whispering Marsh and struck a bargain with an unusually polite dragon.`,
-        `When the sun broke over the crystal peaks, the ancient curse unraveled in a shower of golden sparks. Bards still sing of that improbable quest in every warm tavern from the coast to the mountains.`,
+        `Beneath a sky streaked with gold and thunder, the fateful moment unfolded before every witness in the realm: ${storyCore} Sparks of wild magic rippled through the cobblestones, startling ravens from the high towers.`,
+        `What began with the ${focalWord.toLowerCase()} swiftly swelled into a deed worthy of ancient song—cloaks snapping in the gale, steel ringing against stone, and improbable courage turning sheer absurdity into legend.`,
+        `When calm returned to the valley, the bards were already tuning their lutes, eager to carry every astonishing detail across the seven kingdoms.`,
       ],
     },
     'wild-west': {
-      title: `Showdown at ${focalWord} Gulch`,
+      title: `High Noon for the ${focalWord}`,
       paragraphs: [
-        `High noon sat heavy over Dusty Creek, and even the tumbleweeds had the good sense to stay out of the street. Word had ridden into town faster than a stagecoach: "${snippet}" The piano player inside the Last Chance Saloon hit one sour chord and ducked behind the bar.`,
-        `Out on the boardwalk, spurs jingled like pocket change in a thunderstorm. Nobody blinked as the stranger tipped their hat toward the ${focalWord.toLowerCase()}, eyes narrowed against the desert glare.`,
-        `One heartbeat later, the standoff ended not with smoke, but with the wildest round of applause the territory had ever heard. By sunset, folks were already swearing they'd seen it coming from a mile away.`,
+        `Heat shimmered off the red canyon dust when everything broke loose in the middle of Main Street: ${storyCore} Boots stopped mid-stride on the wooden boardwalk, and even the desert wind held its breath.`,
+        `Dust devils swirled around the ${focalWord.toLowerCase()} as the standoff escalated with split-second grit and dry frontier nerve. Hat brims tilted low against the blazing sun, waiting to see who would blink first.`,
+        `By the time the canyon shadows stretched long across the trail, folks up and down the territory knew they had just witnessed the wildest afternoon since the railroad came through.`,
       ],
     },
     'nature-doc': {
-      title: `Secret Life of the Wild ${focalWord}`,
+      title: `Untamed: The ${focalWord}`,
       paragraphs: [
-        `Here, on the sun-dappled edge of the urban savanna, we witness a phenomenon rarely captured on film. Quietly, almost imperceptibly, a remarkable sequence begins to unfold: "${snippet}"`,
-        `Observe the extraordinary determination on display. Against all ecological probability, the creatures rally around the ${focalWord.toLowerCase()}—a bold ritual that baffled field biologists for decades, yet somehow succeeds through sheer chaotic confidence.`,
-        `As twilight settles across the canopy, calm returns to the clearing. Nature, it seems, always finds a delightfully ridiculous way.`,
+        `In the quiet hush of the late afternoon, a truly astonishing behavioral sequence begins: ${storyCore} Rarely have observers witnessed such bold, unscripted spectacle unfold right out in the open.`,
+        `Watch closely as every movement revolves around the ${focalWord.toLowerCase()}—a masterclass in improvisation, driven by sheer instinct and an utter disregard for conventional biology.`,
+        `As golden light softens across the horizon, equilibrium gradually returns, leaving the ecosystem forever changed by one unforgettable afternoon.`,
       ],
     },
     cyberpunk: {
-      title: `Neon Protocol: ${focalWord}`,
+      title: `Overclock: ${focalWord}`,
       paragraphs: [
-        `Holographic koi fish drifted through the acid drizzle above Sector 9 as encrypted chatter lit up my optical HUD. The job briefing was five seconds long and smelled like pure trouble: "${snippet}"`,
-        `We jacked into the megacorp mainframe from the back of a noodle van, dodging ice-breakers while my partner hotwired the ${focalWord.toLowerCase()} with two seconds left on the security sweep. Neon reflected off chrome knuckles as the vault door hissed open.`,
-        `Ten minutes later we were ghosting across the monorail roof, pockets full of clean credits and a legendary story already trending across every underground net-board in the city.`,
+        `Neon rain sizzled against chrome rooftops the split-second everything went sideways: ${storyCore} Holographic billboards flickered in sympathy, bathing the slick overpass in electric cyan and magenta.`,
+        `Adrenaline spiked as the commotion around the ${focalWord.toLowerCase()} tripped half the grid's sensors, forcing split-second pivots through crowded night-markets and humming drone lanes.`,
+        `By the time the skyline settled back into its synth-hum rhythm, the entire megacity had a brand-new urban myth pulsing through its wires.`,
       ],
     },
     pirate: {
-      title: `Curse of the ${focalWord} Brigantine`,
+      title: `Tempest of the ${focalWord}`,
       paragraphs: [
-        `Blistering barnacles and a gale from the starboard bow! The crew of the Salty Gull barely had time to hoist the mainsail when the lookout bellowed a tale wilder than any sea monster: "${snippet}"`,
-        `Captain Barnaby slammed a weathered compass onto the map table and swore by his finest boots that the secret lay with the ${focalWord.toLowerCase()}. Cannons boomed, parrots heckled from the rigging, and three rival buccaneers tripped over their own treasure chests.`,
-        `When the tide rolled calm at sunrise, the crew split the glittering loot and raised mugs of ginger brew to the finest misadventure ever charted on the seven seas.`,
+        `Salt spray crashed over the weathered oak deck just as the madness erupted under a blazing tropical sky: ${storyCore} Sails snapped taut in the trade wind while gulls wheeled wildly overhead.`,
+        `Every boot scrambled across the pitching planks as the uproar over the ${focalWord.toLowerCase()} shook the whole vessel from bowsprit to stern—ropes whipping, compass needles spinning, and daring improvised schemes flying faster than cannon smoke.`,
+        `When the squall finally blew past the horizon, the sea calmed to emerald glass, carrying onward the most outrageous tale ever sworn over a mug of ginger brew.`,
       ],
     },
     'soap-opera': {
-      title: `As the ${focalWord} Turns`,
+      title: `Passion of the ${focalWord}`,
       paragraphs: [
-        `A crystal champagne flute shattered on the marble staircase of the Sterling Mansion. Every head turned in synchronized slow-motion as the envelope was torn open to reveal the scandalous truth: "${snippet}"`,
-        `"Impossible!" gasped Victoria, clutching her pearls as the camera zoomed dramatically onto the ${focalWord.toLowerCase()}. "Not since my long-lost identical twin returned from Monaco with a fake French accent have I witnessed such betrayal!"`,
-        `Just as the butler reached for the chandelier switch, the front doors swung wide—revealing someone nobody had seen since Season Four. Tune in tomorrow for the shocking conclusion!`,
+        `Beneath the glittering chandelier, a collective gasp echoed across the grand foyer as the unthinkable happened right before everyone's eyes: ${storyCore} Not a single crystal glass survived the sheer emotional whiplash.`,
+        `Eyes widened in dramatic close-up as the fallout over the ${focalWord.toLowerCase()} tore open old rivalries, whispered betrayals, and at least two suspiciously timed entrances from the veranda.`,
+        `And just when everyone thought the drama had peaked, a heavy velvet curtain rustled in the doorway—setting the stage for an even more outrageous tomorrow.`,
       ],
     },
     'true-crime': {
-      title: `Episode 7: The ${focalWord} Disappearance`,
+      title: `The ${focalWord} Incident`,
       paragraphs: [
-        `If you drive forty minutes past the last highway exit, you'll find a quiet town where everybody knows everybody—and nobody can explain what happened on the night of October twelfth. According to three separate eyewitnesses, it all started like this: "${snippet}"`,
-        `For months, investigators circled the same baffling clue: the ${focalWord.toLowerCase()}. Security footage from the corner laundromat had a missing four-minute gap, and the town mayor's alibi involved an suspiciously specific casserole.`,
-        `Then, last Tuesday, an anonymous tip landed in our inbox—and suddenly every single puzzle piece snapped into place in a way no listener could have predicted.`,
+        `On paper, it looked like an ordinary afternoon—until the exact sequence of events began that nobody has been able to stop talking about since: ${storyCore} Three separate bystanders checked their watches, realizing immediately that nothing about this was accidental.`,
+        `Step by step, every clue led straight back to the ${focalWord.toLowerCase()}, raising more questions than answers as timelines overlapped and small details took on sudden, unmistakable weight.`,
+        `Even now, when locals walk past the exact spot where ${lowerCore.replace(/[.!?]+$/, '')}, they still pause and shake their heads at how swiftly it all unfolded.`,
       ],
     },
     'fairy-tale': {
-      title: `The Tale of the Enchanted ${focalWord}`,
+      title: `Once Upon a ${focalWord}`,
       paragraphs: [
-        `Once upon a time, in a kingdom tucked neatly between two crooked hills, a peculiar rumor fluttered from chimney to chimney: "${snippet}" Even the royal baker paused mid-frosting, for everyone knew that strange beginnings always summoned grand magic.`,
-        `Before the moon rose thrice, a clever hedgehog in a velvet waistcoat struck a deal involving the ${focalWord.toLowerCase()}, turning a minor palace predicament into a whirlwind parade of talking teapots and runaway clouds.`,
-        `By morning, every spell had settled into laughter, the kingdom threw a three-day banquet, and everyone learned the most important lesson of all: never underestimate a single unexpected word.`,
+        `Once upon a time, in a lively corner of the world where strange wonders were never far away, ${lowerCore} The clouds themselves seemed to pause overhead, delighted by the sudden turn of events.`,
+        `Before a single hour had passed, the magic swirling around the ${focalWord.toLowerCase()} grew grander and sillier with every beat, drawing curious creatures and unexpected allies into the heart of the adventure.`,
+        `When the stars finally twinkled awake, every twist had settled into a joyful ending—and everyone agreed no storybook had ever begun quite so wonderfully.`,
       ],
     },
   };
 
   const chosen = templates[genre.id] ?? {
-    title: `The ${genre.name} of ${focalWord}`,
+    title: `The ${focalWord} ${genre.name}`,
     paragraphs: [
-      `Nobody expected a single round of words to spiral into something unforgettable, yet here it was: "${snippet}"`,
-      `Within moments, the entire scene shifted into pure ${genre.name.toLowerCase()} territory, pulling every curious detail around the ${focalWord.toLowerCase()} into an unstoppable chain reaction.`,
-      `By the final beat, the improbable had turned iconic—proof that the best stories are always the ones nobody could have planned alone.`,
+      `${storyCore} From that very first instant, the scene surged straight into full ${genre.name.toLowerCase()} energy.`,
+      `Moment by moment, the events around the ${focalWord.toLowerCase()} escalated with vivid details, sharp twists, and unforgettable character reactions.`,
+      `By the final beat, what began as a handful of spontaneous words had blossomed into a complete tale with a punchy finish.`,
     ],
   };
 
@@ -191,7 +209,6 @@ async function streamDemoStory(
   const { title, body } = buildDemoStory(promptText, genre);
   callbacks.onTitle(title);
 
-  // Stream in lively, natural-feeling phrases so the reveal feels theatrical.
   const tokens = body.split(/(\s+)/);
   let assembled = '';
   let buffer = '';
@@ -230,20 +247,22 @@ export async function streamRemixStory(
 
     const prompt = [
       `You are the master storyteller for a lively party game called "Popcorn Remix".`,
-      `A group of friends just created a chaotic 1-word-at-a-time popcorn story together:`,
+      `A group of friends built this short popcorn story together one word at a time:`,
       `"""`,
       promptText,
       `"""`,
       ``,
-      `Your job: Remix this into an entertaining, punchy short story in the genre: **${genre.name}** (${genre.tagline}).`,
+      `Your job: DIRECTLY EXPAND their exact story into a vivid, entertaining short story written in the genre: **${genre.name}** (${genre.tagline}).`,
       `Style direction: ${genre.stylePrompt}`,
       ``,
-      `Rules:`,
-      `1. First line MUST be exactly: TITLE: <a clever, punchy title in this genre>`,
-      `2. Follow with a blank line, then write 2 to 4 vivid paragraphs (~180 to 280 words total).`,
-      `3. Faithfully weave in the weird characters, objects, and twists from the players' 1-word story—don't ignore their goofy ideas, elevate them!`,
-      `4. Keep the tone fun, lively, and party-friendly (PG-13), with a memorable ending line.`,
-      `5. Do not include markdown headings, bullet lists, or commentary outside the title and story paragraphs.`,
+      `CRITICAL STORYTELLING RULES:`,
+      `1. First line MUST be exactly: TITLE: <a clever, punchy title grounded in the players' story and this genre>`,
+      `2. Follow with a blank line, then write 2 to 4 vivid paragraphs (~200 to 320 words total).`,
+      `3. EXPAND THE PLAYERS' ACTUAL STORY DIRECTLY: Keep the players' exact characters, objects, actions, and plot events as the real, literal center of the story. Flesh out the setting, sensory details, character motivations, dialogue, comedic or dramatic escalation, and a satisfying climax and ending that naturally grows out of what they wrote.`,
+      `4. DO NOT use a framing story or meta-device! NEVER say "someone heard a rumor that...", "a detective read a journal entry...", "a signal was intercepted...", "word spread through town...", or put the players' prompt inside quotation marks as a story-within-a-story. Jump straight into narrating THEIR events as actually happening.`,
+      `5. Embrace every goofy, surreal, or chaotic word the players added—commit to their exact plot wholeheartedly in the voice of ${genre.name}.`,
+      `6. Keep the tone fun, lively, and party-friendly (PG-13), with a memorable final line.`,
+      `7. Do not include markdown headings, bullet lists, or commentary outside the TITLE line and story paragraphs.`,
     ].join('\n');
 
     const responseStream = await ai.models.generateContentStream({
@@ -251,7 +270,7 @@ export async function streamRemixStory(
       contents: prompt,
       config: {
         temperature: 1.0,
-        maxOutputTokens: 700,
+        maxOutputTokens: 800,
       },
     });
 
@@ -287,7 +306,6 @@ export async function streamRemixStory(
               callbacks.onChunk(remainder);
             }
           } else {
-            // Model skipped the TITLE prefix; treat all text as story body.
             callbacks.onTitle(title);
             titleParsed = true;
             const fullStart = `${firstLine}\n${remainder}`;

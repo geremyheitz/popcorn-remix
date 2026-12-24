@@ -72,8 +72,11 @@ export function HomeScreen({
           <div className="step-row">
             <span className="step-num step-num-2">2</span>
             <div>
-              <strong>Pop One Word Each</strong>
-              <p>Take turns adding a single word (plus punctuation!) until a couple of wild sentences take shape.</p>
+              <strong>Pop Words Around the Circle</strong>
+              <p>
+                Drop up to 2 free words (like <em>the</em>, <em>in</em>, <em>and</em>) before your
+                main word, with punctuation before or after.
+              </p>
             </div>
           </div>
           <div className="step-row">

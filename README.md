@@ -24,7 +24,7 @@ cp .env.example .env
 ```
 ```env
 GEMINI_API_KEY=your_api_key_here
-GEMINI_MODEL=gemini-2.5-flash
+GEMINI_MODEL=models/gemini-3.5-flash-lite
 PORT=3001
 ```
 > **Note:** If `GEMINI_API_KEY` is left empty, Popcorn Remix runs in **Demo Storyteller** mode so you can still test the entire multiplayer loop right away.

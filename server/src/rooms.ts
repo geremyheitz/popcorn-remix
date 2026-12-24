@@ -1,4 +1,8 @@
 import crypto from 'node:crypto';
+import {
+  MAX_FREE_WORDS_PER_TURN,
+  parseWordSubmission,
+} from '../../shared/freeWords.js';
 import { GENRES, PLAYER_AVATARS, PLAYER_COLORS, type Genre } from '../../shared/genres.js';
 import type {
   CreateRoomPayload,
@@ -28,6 +32,7 @@ export interface InternalRoom {
   roundNumber: number;
   players: InternalPlayer[];
   currentTurnPlayerId: string | null;
+  freeWordsUsedThisTurn: number;
   words: WordEntry[];
   remixVotePlayerIds: Set<string>;
   spin: SpinState | null;
@@ -68,6 +73,13 @@ function sanitizeColor(raw: string, fallbackIndex: number): string {
   return PLAYER_COLORS[fallbackIndex % PLAYER_COLORS.length];
 }
 
+function capitalizeFirstLetter(token: string): string {
+  // Preserve leading opening punctuation such as ", (, —, ..., ¡, ¿ and capitalize the first letter after it
+  return token.replace(/^([^A-Za-z]*)([a-z])/, (_m, prefix: string, ch: string) => {
+    return `${prefix}${ch.toUpperCase()}`;
+  });
+}
+
 export function formatPopcornStory(words: WordEntry[]): string {
   return words.map((w) => w.word).join(' ');
 }
@@ -103,6 +115,8 @@ export class RoomManager {
       roundNumber: room.roundNumber,
       players: room.players.map(({ socketId: _s, disconnectTimer: _t, ...pub }) => pub),
       currentTurnPlayerId: room.currentTurnPlayerId,
+      freeWordsUsedThisTurn: room.freeWordsUsedThisTurn,
+      maxFreeWordsPerTurn: MAX_FREE_WORDS_PER_TURN,
       words: room.words,
       remixVotePlayerIds: Array.from(room.remixVotePlayerIds),
       minWordsToRemix: MIN_WORDS_TO_REMIX,
@@ -137,6 +151,7 @@ export class RoomManager {
       roundNumber: 1,
       players: [host],
       currentTurnPlayerId: host.id,
+      freeWordsUsedThisTurn: 0,
       words: [],
       remixVotePlayerIds: new Set(),
       spin: null,
@@ -163,7 +178,6 @@ export class RoomManager {
       return { ok: false, error: `Room "${code}" not found. Double-check the 4-letter code!` };
     }
 
-    // If this socket is already in a different room, leave it cleanly first.
     const existingCtx = this.socketIndex.get(socketId);
     if (existingCtx && existingCtx.code !== code) {
       this.leaveRoom(socketId);
@@ -304,6 +318,7 @@ export class RoomManager {
     room.spin = null;
     room.currentRemix = null;
     room.currentTurnPlayerId = connected[0].id;
+    room.freeWordsUsedThisTurn = 0;
     room.updatedAt = Date.now();
     return { ok: true, room };
   }
@@ -330,16 +345,31 @@ export class RoomManager {
     if (/\s/.test(trimmed)) {
       return { ok: false, error: 'One word only! No spaces allowed.' };
     }
-    if (trimmed.length > 36) {
-      return { ok: false, error: 'Keep your word under 36 characters.' };
+    if (trimmed.length > 40) {
+      return { ok: false, error: 'Keep your word under 40 characters.' };
     }
 
-    // Auto-capitalize the first letter of the story or right after sentence-ending punctuation.
+    const parsed = parseWordSubmission(trimmed, room.words.length > 0, room.freeWordsUsedThisTurn);
+    if (!parsed || !parsed.wordToken) {
+      return { ok: false, error: 'Enter a valid single word.' };
+    }
+
+    // Attach smart leading sentence/clause punctuation (. ! ? , ; :) to the previous word
+    let attachedPunctuationToPrev: string | undefined;
+    if (parsed.attachToPrevious && room.words.length > 0) {
+      const prevEntry = room.words[room.words.length - 1];
+      if (!prevEntry.word.endsWith(parsed.attachToPrevious)) {
+        prevEntry.word = `${prevEntry.word}${parsed.attachToPrevious}`;
+        attachedPunctuationToPrev = parsed.attachToPrevious;
+      }
+    }
+
+    // Auto-capitalize the first letter of the story or right after sentence-ending punctuation
     const prevWord = room.words[room.words.length - 1]?.word;
-    const startsSentence = !prevWord || /[.!?]["'”’)]*$/.test(prevWord);
-    let formattedWord = trimmed;
-    if (startsSentence && /^[a-z]/.test(formattedWord)) {
-      formattedWord = formattedWord[0].toUpperCase() + formattedWord.slice(1);
+    const startsSentence = !prevWord || /[.!?]["'”’)\]]*$/.test(prevWord);
+    let formattedWord = parsed.wordToken;
+    if (startsSentence) {
+      formattedWord = capitalizeFirstLetter(formattedWord);
     }
 
     const entry: WordEntry = {
@@ -349,11 +379,21 @@ export class RoomManager {
       playerName: player.name,
       playerColor: player.color,
       playerAvatar: player.avatar,
+      isFreeWord: parsed.continuesTurn,
+      attachedPunctuationToPrev,
       createdAt: Date.now(),
     };
 
     room.words.push(entry);
-    room.currentTurnPlayerId = this.getNextConnectedPlayerId(room, player.id);
+
+    if (parsed.continuesTurn) {
+      room.freeWordsUsedThisTurn += 1;
+      // Keep the turn with the same player until they enter a main word (or reach 2 free words)
+    } else {
+      room.freeWordsUsedThisTurn = 0;
+      room.currentTurnPlayerId = this.getNextConnectedPlayerId(room, player.id);
+    }
+
     room.updatedAt = Date.now();
     return { ok: true, room, entry };
   }
@@ -368,6 +408,7 @@ export class RoomManager {
       ctx.room,
       ctx.room.currentTurnPlayerId,
     );
+    ctx.room.freeWordsUsedThisTurn = 0;
     ctx.room.updatedAt = Date.now();
     return { ok: true, room: ctx.room };
   }
@@ -380,12 +421,35 @@ export class RoomManager {
     if (ctx.room.words.length === 0) return { ok: false, error: 'No words to undo yet.' };
 
     const removed = ctx.room.words.pop()!;
+
+    // Restore previous word if this word had attached closing punctuation to it
+    if (removed.attachedPunctuationToPrev && ctx.room.words.length > 0) {
+      const prev = ctx.room.words[ctx.room.words.length - 1];
+      if (prev.word.endsWith(removed.attachedPunctuationToPrev)) {
+        prev.word = prev.word.slice(0, -removed.attachedPunctuationToPrev.length);
+      }
+    }
+
     const stillConnected = ctx.room.players.some(
       (p) => p.id === removed.playerId && p.connected,
     );
     if (stillConnected) {
       ctx.room.currentTurnPlayerId = removed.playerId;
+      // Recount consecutive trailing continuing free words by this player for the current turn
+      let trailingFree = 0;
+      for (let i = ctx.room.words.length - 1; i >= 0 && trailingFree < MAX_FREE_WORDS_PER_TURN; i--) {
+        const w = ctx.room.words[i];
+        if (w.playerId === removed.playerId && w.isFreeWord) {
+          trailingFree += 1;
+        } else {
+          break;
+        }
+      }
+      ctx.room.freeWordsUsedThisTurn = trailingFree;
+    } else {
+      ctx.room.freeWordsUsedThisTurn = 0;
     }
+
     if (ctx.room.words.length < MIN_WORDS_TO_REMIX) {
       ctx.room.remixVotePlayerIds.clear();
     }
@@ -480,6 +544,7 @@ export class RoomManager {
     room.spin = null;
     room.currentRemix = null;
     room.currentTurnPlayerId = connected[(room.roundNumber - 1) % connected.length].id;
+    room.freeWordsUsedThisTurn = 0;
     room.updatedAt = Date.now();
     return { ok: true, room };
   }
@@ -520,6 +585,7 @@ export class RoomManager {
     const activeTurnStillConnected = connected.some((p) => p.id === room.currentTurnPlayerId);
     if (!activeTurnStillConnected) {
       room.currentTurnPlayerId = this.getNextConnectedPlayerId(room, room.currentTurnPlayerId);
+      room.freeWordsUsedThisTurn = 0;
     }
   }
 

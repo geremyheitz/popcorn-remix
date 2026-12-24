@@ -19,6 +19,8 @@ export interface WordEntry {
   playerName: string;
   playerColor: string;
   playerAvatar: string;
+  isFreeWord?: boolean;
+  attachedPunctuationToPrev?: string;
   createdAt: number;
 }
 
@@ -49,6 +51,8 @@ export interface RoomState {
   roundNumber: number;
   players: Player[];
   currentTurnPlayerId: string | null;
+  freeWordsUsedThisTurn: number;
+  maxFreeWordsPerTurn: number;
   words: WordEntry[];
   remixVotePlayerIds: string[];
   minWordsToRemix: number;

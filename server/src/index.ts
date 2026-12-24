@@ -46,7 +46,7 @@ app.get('/api/health', (_req, res) => {
   res.json({
     ok: true,
     geminiConfigured: isGeminiConfigured(),
-    model: process.env.GEMINI_MODEL || 'gemini-2.5-flash',
+    model: process.env.GEMINI_MODEL || 'models/gemini-3.5-flash-lite',
   });
 });
 

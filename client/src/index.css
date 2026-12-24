@@ -956,34 +956,104 @@ input {
   position: relative;
 }
 
-.punctuation-bar {
+.story-word-chip.is-free-word {
+  border-bottom-style: dashed;
+}
+
+.word-status-row {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 12px;
+  gap: 10px;
   flex-wrap: wrap;
 }
 
-.punct-buttons {
-  display: flex;
+.word-status-pill {
+  display: inline-flex;
   align-items: center;
   gap: 6px;
+  padding: 5px 12px;
+  border-radius: var(--radius-pill);
+  border: 2px solid var(--ink-primary);
+  font-size: 0.82rem;
+  font-weight: 800;
+}
+
+.word-status-pill.pill-free {
+  background: var(--pop-mint);
+  color: var(--ink-primary);
+}
+
+.word-status-pill.pill-main {
+  background: var(--pop-yellow);
+  color: var(--ink-primary);
+}
+
+.word-status-pill.pill-neutral {
+  background: #ffffff;
+  color: var(--ink-secondary);
+}
+
+.smart-punct-preview {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 4px 11px;
+  background: #ffffff;
+  border: 2px dashed var(--ink-primary);
+  border-radius: var(--radius-pill);
+  font-size: 0.82rem;
+  font-weight: 600;
+  color: var(--ink-secondary);
+}
+
+.punctuation-toolbar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px 18px;
   flex-wrap: wrap;
+}
+
+.punct-group {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  flex-wrap: wrap;
+}
+
+.punct-group-label {
+  font-size: 0.8rem;
+  font-weight: 800;
+  color: var(--ink-secondary);
+  margin-right: 2px;
+}
+
+.punct-divider {
+  width: 2px;
+  height: 20px;
+  background: rgba(28, 27, 41, 0.2);
+  margin: 0 3px;
+  border-radius: 2px;
 }
 
 .punct-btn {
-  min-width: 34px;
-  height: 32px;
-  padding: 0 9px;
+  min-width: 32px;
+  height: 30px;
+  padding: 0 8px;
   border-radius: 9px;
   border: 2px solid var(--ink-primary);
   background: #ffffff;
   font-family: var(--font-display);
   font-weight: 700;
-  font-size: 1rem;
+  font-size: 0.96rem;
   cursor: pointer;
   box-shadow: 0 2px 0 var(--ink-primary);
   transition: transform 0.1s ease, background-color 0.1s ease;
+}
+
+.punct-btn-close {
+  background: var(--bg-surface-muted);
 }
 
 .punct-btn:hover:not(:disabled) {
@@ -992,8 +1062,66 @@ input {
 }
 
 .punct-btn:disabled {
-  opacity: 0.45;
+  opacity: 0.42;
   cursor: not-allowed;
+}
+
+.free-word-tray {
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+  padding: 10px 12px;
+  background: rgba(255, 253, 249, 0.85);
+  border: 2px solid rgba(28, 27, 41, 0.22);
+  border-radius: var(--radius-md);
+}
+
+.free-word-tray-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.link-toggle-btn {
+  background: none;
+  border: none;
+  padding: 0;
+  font-size: 0.78rem;
+  font-weight: 800;
+  color: var(--pop-sky-deep);
+  cursor: pointer;
+  text-decoration: underline;
+}
+
+.free-word-chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.free-word-chip-btn {
+  padding: 4px 10px;
+  border-radius: var(--radius-pill);
+  border: 1.8px solid var(--ink-primary);
+  background: #ffffff;
+  font-family: var(--font-body);
+  font-size: 0.82rem;
+  font-weight: 800;
+  color: var(--ink-primary);
+  cursor: pointer;
+  box-shadow: 0 2px 0 var(--ink-primary);
+  transition: transform 0.1s ease, background-color 0.1s ease;
+}
+
+.free-word-chip-btn:hover {
+  background: var(--pop-mint);
+  transform: translateY(-1px);
+}
+
+.free-word-chip-btn:active {
+  transform: translateY(1px);
+  box-shadow: 0 1px 0 var(--ink-primary);
 }
 
 .remix-controls-bar {
