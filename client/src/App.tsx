@@ -123,6 +123,20 @@ export default function App() {
       setActionError(null);
     };
 
+    const handleRemixReset = (payload: { remixId: string }) => {
+      setRoom((prev) => {
+        if (!prev?.currentRemix || prev.currentRemix.id !== payload.remixId) return prev;
+        return {
+          ...prev,
+          currentRemix: {
+            ...prev.currentRemix,
+            title: '',
+            body: '',
+          },
+        };
+      });
+    };
+
     const handleRemixTitle = (payload: { remixId: string; title: string }) => {
       setRoom((prev) => {
         if (!prev?.currentRemix || prev.currentRemix.id !== payload.remixId) return prev;
@@ -159,6 +173,7 @@ export default function App() {
     socket.on('connect', handleConnect);
     socket.on('disconnect', handleDisconnect);
     socket.on('room:state', handleRoomState);
+    socket.on('remix:reset', handleRemixReset);
     socket.on('remix:title', handleRemixTitle);
     socket.on('remix:chunk', handleRemixChunk);
     socket.on('reaction:burst', handleReactionBurst);
@@ -171,6 +186,7 @@ export default function App() {
       socket.off('connect', handleConnect);
       socket.off('disconnect', handleDisconnect);
       socket.off('room:state', handleRoomState);
+      socket.off('remix:reset', handleRemixReset);
       socket.off('remix:title', handleRemixTitle);
       socket.off('remix:chunk', handleRemixChunk);
       socket.off('reaction:burst', handleReactionBurst);

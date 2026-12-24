@@ -113,6 +113,12 @@ function runSpinAndRemix(room: InternalRoom, isReRemix: boolean): { ok: true } |
       promptText,
       genre,
       {
+        onReset: () => {
+          if (room.remixJobId !== jobId || !room.currentRemix) return;
+          room.currentRemix.title = '';
+          room.currentRemix.body = '';
+          io.to(room.code).emit('remix:reset', { remixId: story.id });
+        },
         onTitle: (title) => {
           if (room.remixJobId !== jobId || !room.currentRemix) return;
           room.currentRemix.title = title;

@@ -2,6 +2,7 @@ import { GoogleGenAI } from '@google/genai';
 import type { Genre } from '../../shared/genres.js';
 
 export interface StreamCallbacks {
+  onReset: () => void;
   onTitle: (title: string) => void;
   onChunk: (chunk: string) => void;
 }
@@ -229,6 +230,56 @@ async function streamDemoStory(
   return { title, body: assembled, isDemoMode: true };
 }
 
+function isJsonError(err: unknown): boolean {
+  if (err instanceof SyntaxError) return true;
+  const msg = err instanceof Error ? err.message : String(err);
+  return /json|unexpected end|unexpected token|incomplete json/i.test(msg);
+}
+
+function parseFullStoryResponse(rawText: string, fallbackTitle: string): { title: string; body: string } {
+  const trimmed = rawText.trim();
+  const newlineIdx = trimmed.indexOf('\n');
+  if (newlineIdx === -1) {
+    return { title: fallbackTitle, body: trimmed };
+  }
+  const firstLine = trimmed.slice(0, newlineIdx).trim();
+  const remainder = trimmed.slice(newlineIdx + 1).replace(/^\n+/, '').trim();
+  if (/^TITLE\s*:/i.test(firstLine)) {
+    const extracted = firstLine.replace(/^TITLE\s*:/i, '').trim().replace(/^["']|["']$/g, '');
+    return {
+      title: extracted.length > 0 ? extracted : fallbackTitle,
+      body: remainder,
+    };
+  }
+  return { title: fallbackTitle, body: trimmed };
+}
+
+async function dripStreamStory(
+  title: string,
+  body: string,
+  callbacks: StreamCallbacks,
+  shouldAbort: () => boolean,
+): Promise<string> {
+  callbacks.onTitle(title);
+  const tokens = body.split(/(\s+)/);
+  let assembled = '';
+  let buffer = '';
+
+  for (let i = 0; i < tokens.length; i++) {
+    if (shouldAbort()) {
+      return assembled;
+    }
+    buffer += tokens[i];
+    if (buffer.length >= 16 || tokens[i].includes('\n') || i === tokens.length - 1) {
+      assembled += buffer;
+      callbacks.onChunk(buffer);
+      buffer = '';
+      await delay(28);
+    }
+  }
+  return assembled;
+}
+
 export async function streamRemixStory(
   promptText: string,
   genre: Genre,
@@ -241,99 +292,151 @@ export async function streamRemixStory(
 
   const apiKey = process.env.GEMINI_API_KEY!.trim();
   const model = getModelName();
+  const ai = new GoogleGenAI({ apiKey });
 
-  try {
-    const ai = new GoogleGenAI({ apiKey });
+  const prompt = [
+    `You are the master storyteller for a lively party game called "Popcorn Remix".`,
+    `A group of friends built this short popcorn story together one word at a time:`,
+    `"""`,
+    promptText,
+    `"""`,
+    ``,
+    `Your job: DIRECTLY EXPAND their exact story into a vivid, entertaining short story written in the genre: **${genre.name}** (${genre.tagline}).`,
+    `Style direction: ${genre.stylePrompt}`,
+    ``,
+    `CRITICAL STORYTELLING RULES:`,
+    `1. First line MUST be exactly: TITLE: <a clever, punchy title grounded in the players' story and this genre>`,
+    `2. Follow with a blank line, then write 2 to 4 vivid paragraphs (~200 to 320 words total).`,
+    `3. EXPAND THE PLAYERS' ACTUAL STORY DIRECTLY: Keep the players' exact characters, objects, actions, and plot events as the real, literal center of the story. Flesh out the setting, sensory details, character motivations, dialogue, comedic or dramatic escalation, and a satisfying climax and ending that naturally grows out of what they wrote.`,
+    `4. DO NOT use a framing story or meta-device! NEVER say "someone heard a rumor that...", "a detective read a journal entry...", "a signal was intercepted...", "word spread through town...", or put the players' prompt inside quotation marks as a story-within-a-story. Jump straight into narrating THEIR events as actually happening.`,
+    `5. Embrace every goofy, surreal, or chaotic word the players added—commit to their exact plot wholeheartedly in the voice of ${genre.name}.`,
+    `6. Keep the tone fun, lively, and party-friendly (PG-13), with a memorable final line.`,
+    `7. Do not include markdown headings, bullet lists, or commentary outside the TITLE line and story paragraphs.`,
+  ].join('\n');
 
-    const prompt = [
-      `You are the master storyteller for a lively party game called "Popcorn Remix".`,
-      `A group of friends built this short popcorn story together one word at a time:`,
-      `"""`,
-      promptText,
-      `"""`,
-      ``,
-      `Your job: DIRECTLY EXPAND their exact story into a vivid, entertaining short story written in the genre: **${genre.name}** (${genre.tagline}).`,
-      `Style direction: ${genre.stylePrompt}`,
-      ``,
-      `CRITICAL STORYTELLING RULES:`,
-      `1. First line MUST be exactly: TITLE: <a clever, punchy title grounded in the players' story and this genre>`,
-      `2. Follow with a blank line, then write 2 to 4 vivid paragraphs (~200 to 320 words total).`,
-      `3. EXPAND THE PLAYERS' ACTUAL STORY DIRECTLY: Keep the players' exact characters, objects, actions, and plot events as the real, literal center of the story. Flesh out the setting, sensory details, character motivations, dialogue, comedic or dramatic escalation, and a satisfying climax and ending that naturally grows out of what they wrote.`,
-      `4. DO NOT use a framing story or meta-device! NEVER say "someone heard a rumor that...", "a detective read a journal entry...", "a signal was intercepted...", "word spread through town...", or put the players' prompt inside quotation marks as a story-within-a-story. Jump straight into narrating THEIR events as actually happening.`,
-      `5. Embrace every goofy, surreal, or chaotic word the players added—commit to their exact plot wholeheartedly in the voice of ${genre.name}.`,
-      `6. Keep the tone fun, lively, and party-friendly (PG-13), with a memorable final line.`,
-      `7. Do not include markdown headings, bullet lists, or commentary outside the TITLE line and story paragraphs.`,
-    ].join('\n');
+  const maxAttempts = 3;
+  let lastErrorMessage = 'Gemini request failed';
 
-    const responseStream = await ai.models.generateContentStream({
-      model,
-      contents: prompt,
-      config: {
-        temperature: 1.0,
-        maxOutputTokens: 800,
-      },
-    });
+  for (let attempt = 1; attempt <= maxAttempts; attempt++) {
+    if (shouldAbort()) {
+      return { title: `A ${genre.name} Remix`, body: '', isDemoMode: false };
+    }
 
-    let rawBuffer = '';
-    let titleParsed = false;
-    let title = `A ${genre.name} Remix`;
-    let body = '';
-
-    for await (const chunk of responseStream) {
+    if (attempt > 1) {
+      callbacks.onReset();
+      await delay(350 * (attempt - 1));
       if (shouldAbort()) {
-        return { title, body, isDemoMode: false };
+        return { title: `A ${genre.name} Remix`, body: '', isDemoMode: false };
       }
+    }
 
-      const text = chunk.text ?? '';
-      if (!text) continue;
+    try {
+      // Attempts 1 & 2 use live token streaming; attempt 3 uses single-response generateContent
+      // so SSE chunk-boundary JSON errors cannot block a valid live Gemini response.
+      if (attempt < maxAttempts) {
+        const responseStream = await ai.models.generateContentStream({
+          model,
+          contents: prompt,
+          config: {
+            temperature: 1.0,
+            maxOutputTokens: 800,
+          },
+        });
 
-      if (!titleParsed) {
-        rawBuffer += text;
-        const newlineIdx = rawBuffer.indexOf('\n');
-        if (newlineIdx !== -1) {
-          const firstLine = rawBuffer.slice(0, newlineIdx).trim();
-          const remainder = rawBuffer.slice(newlineIdx + 1).replace(/^\n+/, '');
+        let rawBuffer = '';
+        let titleParsed = false;
+        let title = `A ${genre.name} Remix`;
+        let body = '';
 
-          if (/^TITLE\s*:/i.test(firstLine)) {
-            const extracted = firstLine.replace(/^TITLE\s*:/i, '').trim().replace(/^["']|["']$/g, '');
-            if (extracted.length > 0) {
-              title = extracted;
-            }
-            callbacks.onTitle(title);
-            titleParsed = true;
-            if (remainder.length > 0) {
-              body += remainder;
-              callbacks.onChunk(remainder);
+        for await (const chunk of responseStream) {
+          if (shouldAbort()) {
+            return { title, body, isDemoMode: false };
+          }
+
+          const text = chunk.text ?? '';
+          if (!text) continue;
+
+          if (!titleParsed) {
+            rawBuffer += text;
+            const newlineIdx = rawBuffer.indexOf('\n');
+            if (newlineIdx !== -1) {
+              const firstLine = rawBuffer.slice(0, newlineIdx).trim();
+              const remainder = rawBuffer.slice(newlineIdx + 1).replace(/^\n+/, '');
+
+              if (/^TITLE\s*:/i.test(firstLine)) {
+                const extracted = firstLine
+                  .replace(/^TITLE\s*:/i, '')
+                  .trim()
+                  .replace(/^["']|["']$/g, '');
+                if (extracted.length > 0) {
+                  title = extracted;
+                }
+                callbacks.onTitle(title);
+                titleParsed = true;
+                if (remainder.length > 0) {
+                  body += remainder;
+                  callbacks.onChunk(remainder);
+                }
+              } else {
+                callbacks.onTitle(title);
+                titleParsed = true;
+                const fullStart = `${firstLine}\n${remainder}`;
+                body += fullStart;
+                callbacks.onChunk(fullStart);
+              }
+              rawBuffer = '';
             }
           } else {
-            callbacks.onTitle(title);
-            titleParsed = true;
-            const fullStart = `${firstLine}\n${remainder}`;
-            body += fullStart;
-            callbacks.onChunk(fullStart);
+            body += text;
+            callbacks.onChunk(text);
           }
-          rawBuffer = '';
         }
+
+        if (!titleParsed && rawBuffer.trim().length > 0) {
+          callbacks.onTitle(title);
+          body = rawBuffer.trim();
+          callbacks.onChunk(body);
+        }
+
+        return { title, body: body.trim(), isDemoMode: false };
       } else {
-        body += text;
-        callbacks.onChunk(text);
+        const response = await ai.models.generateContent({
+          model,
+          contents: prompt,
+          config: {
+            temperature: 1.0,
+            maxOutputTokens: 800,
+          },
+        });
+
+        const fullText = response.text ?? '';
+        if (!fullText.trim()) {
+          throw new Error('Empty response from Gemini');
+        }
+        const parsed = parseFullStoryResponse(fullText, `A ${genre.name} Remix`);
+        const streamedBody = await dripStreamStory(parsed.title, parsed.body, callbacks, shouldAbort);
+        return { title: parsed.title, body: streamedBody.trim(), isDemoMode: false };
       }
+    } catch (err) {
+      lastErrorMessage = err instanceof Error ? err.message : 'Gemini request failed';
+      const jsonErr = isJsonError(err);
+      if (jsonErr && attempt < maxAttempts) {
+        console.warn(
+          `[gemini] Attempt ${attempt}/${maxAttempts} hit JSON error (${lastErrorMessage}); retrying...`,
+        );
+        continue;
+      }
+      console.error(
+        `[gemini] Attempt ${attempt}/${maxAttempts} failed (${lastErrorMessage}); falling back to demo storyteller.`,
+      );
+      break;
     }
-
-    if (!titleParsed && rawBuffer.trim().length > 0) {
-      callbacks.onTitle(title);
-      body = rawBuffer.trim();
-      callbacks.onChunk(body);
-    }
-
-    return { title, body: body.trim(), isDemoMode: false };
-  } catch (err) {
-    const message = err instanceof Error ? err.message : 'Gemini request failed';
-    console.error('[gemini] Falling back to demo storyteller:', message);
-    const fallback = await streamDemoStory(promptText, genre, callbacks, shouldAbort);
-    return {
-      ...fallback,
-      error: `Live Gemini call failed (${message}); showed built-in Demo Storyteller instead.`,
-    };
   }
+
+  callbacks.onReset();
+  const fallback = await streamDemoStory(promptText, genre, callbacks, shouldAbort);
+  return {
+    ...fallback,
+    error: `Live Gemini call failed (${lastErrorMessage}); showed built-in Demo Storyteller instead.`,
+  };
 }
