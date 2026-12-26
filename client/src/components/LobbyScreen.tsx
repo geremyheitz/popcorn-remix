@@ -1,14 +1,23 @@
 import { useState } from 'react';
-import { Check, Copy, Crown, Link2, Play, Sparkles } from 'lucide-react';
+import { Check, Copy, Crown, Link2, Lock, Play, Sparkles } from 'lucide-react';
+import { PLAYER_AVATARS, PLAYER_COLORS } from '../../../shared/genres.js';
 import type { RoomState } from '../../../shared/types.js';
 
 interface LobbyScreenProps {
   room: RoomState;
   playerId: string;
+  actionError: string | null;
   onStartGame: () => void;
+  onUpdateProfile: (updates: { avatar?: string; color?: string }) => void;
 }
 
-export function LobbyScreen({ room, playerId, onStartGame }: LobbyScreenProps) {
+export function LobbyScreen({
+  room,
+  playerId,
+  actionError,
+  onStartGame,
+  onUpdateProfile,
+}: LobbyScreenProps) {
   const [copiedType, setCopiedType] = useState<'code' | 'link' | null>(null);
   const me = room.players.find((p) => p.id === playerId);
   const isHost = Boolean(me?.isHost);
@@ -22,9 +31,18 @@ export function LobbyScreen({ room, playerId, onStartGame }: LobbyScreenProps) {
       setCopiedType(type);
       setTimeout(() => setCopiedType(null), 1800);
     } catch {
-      // Clipboard may be unavailable in restricted contexts; fallback silently.
+      // Clipboard may be unavailable in restricted contexts
     }
   };
+
+  const avatarOwners = new Map<string, string>();
+  const colorOwners = new Map<string, string>();
+  for (const p of room.players) {
+    if (p.id !== playerId) {
+      avatarOwners.set(p.avatar, p.name);
+      colorOwners.set(p.color.toUpperCase(), p.name);
+    }
+  }
 
   return (
     <main className="lobby-grid">
@@ -63,6 +81,76 @@ export function LobbyScreen({ room, playerId, onStartGame }: LobbyScreenProps) {
           </button>
         </div>
 
+        {/* Live Unique Symbol & Color Customizer */}
+        {me && (
+          <div className="lobby-customize-box" aria-label="Customize your unique symbol and color">
+            <div style={{ textAlign: 'left', marginBottom: 10 }}>
+              <strong style={{ fontFamily: 'var(--font-display)', fontSize: '1.02rem' }}>
+                Your Unique Symbol &amp; Color
+              </strong>
+              <p style={{ margin: '2px 0 0', fontSize: '0.8rem', color: 'var(--ink-secondary)', fontWeight: 600 }}>
+                Every player gets their own symbol and color—locked items are already claimed.
+              </p>
+            </div>
+
+            <div className="avatar-picker-grid" style={{ marginBottom: 12 }}>
+              {PLAYER_AVATARS.map((item) => {
+                const owner = avatarOwners.get(item);
+                const isSelected = me.avatar === item;
+                return (
+                  <button
+                    key={item}
+                    type="button"
+                    className={`avatar-opt ${isSelected ? 'selected' : ''} ${
+                      owner ? 'taken' : ''
+                    }`}
+                    disabled={Boolean(owner)}
+                    onClick={() => onUpdateProfile({ avatar: item })}
+                    title={owner ? `Taken by ${owner}` : `Switch symbol to ${item}`}
+                    aria-label={owner ? `${item} taken by ${owner}` : `Choose symbol ${item}`}
+                  >
+                    <span>{item}</span>
+                    {owner && (
+                      <span className="taken-lock-dot" aria-hidden="true">
+                        <Lock size={10} strokeWidth={3} />
+                      </span>
+                    )}
+                  </button>
+                );
+              })}
+            </div>
+
+            <div className="color-picker-row">
+              {PLAYER_COLORS.map((swatch) => {
+                const owner = colorOwners.get(swatch.toUpperCase());
+                const isSelected = me.color.toUpperCase() === swatch.toUpperCase();
+                return (
+                  <button
+                    key={swatch}
+                    type="button"
+                    className={`color-swatch ${isSelected ? 'selected' : ''} ${
+                      owner ? 'taken' : ''
+                    }`}
+                    style={{ backgroundColor: swatch }}
+                    disabled={Boolean(owner)}
+                    onClick={() => onUpdateProfile({ color: swatch })}
+                    title={owner ? `Taken by ${owner}` : `Choose color ${swatch}`}
+                    aria-label={owner ? `Color taken by ${owner}` : `Choose color ${swatch}`}
+                  >
+                    {owner && <Lock size={12} color="#FFFFFF" strokeWidth={3} />}
+                  </button>
+                );
+              })}
+            </div>
+
+            {actionError && (
+              <div className="error-banner" role="alert" style={{ marginTop: 10, textAlign: 'left' }}>
+                {actionError}
+              </div>
+            )}
+          </div>
+        )}
+
         {!room.geminiConfigured && (
           <div className="demo-callout" style={{ textAlign: 'left' }}>
             <strong>Demo Storyteller active:</strong> Connect a Google Gemini API key to switch on
@@ -78,7 +166,7 @@ export function LobbyScreen({ room, playerId, onStartGame }: LobbyScreenProps) {
               Players in the Circle
             </h2>
             <p style={{ margin: '4px 0 0', color: 'var(--ink-secondary)', fontSize: '0.9rem', fontWeight: 600 }}>
-              Turns go clockwise in the order players join.
+              Turns go clockwise in the order players join (20s per word).
             </p>
           </div>
           <span className="stat-pill">

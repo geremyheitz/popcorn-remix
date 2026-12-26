@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useState } from 'react';
+import { formatTokenList } from '../../../shared/freeWords.js';
 import { GENRES, type Genre } from '../../../shared/genres.js';
 import type { SpinState, WordEntry } from '../../../shared/types.js';
 
@@ -81,7 +82,7 @@ export function GenreWheel({ spin, words }: GenreWheelProps) {
     });
   }, []);
 
-  const promptPreview = words.map((w) => w.word).join(' ');
+  const promptPreview = formatTokenList(words);
 
   return (
     <main className="card wheel-stage" aria-live="polite">

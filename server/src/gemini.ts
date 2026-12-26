@@ -1,4 +1,9 @@
 import { GoogleGenAI } from '@google/genai';
+import {
+  isStandalonePunctuation,
+  isWordFree,
+  splitSingleEntryTokens,
+} from '../../shared/freeWords.js';
 import type { Genre } from '../../shared/genres.js';
 
 export interface StreamCallbacks {
@@ -20,6 +25,16 @@ export function isGeminiConfigured(): boolean {
 
 function getModelName(): string {
   return process.env.GEMINI_MODEL?.trim() || 'models/gemini-3.5-flash-lite';
+}
+
+function isJsonError(err: unknown): boolean {
+  if (err instanceof SyntaxError) return true;
+  const msg = err instanceof Error ? err.message : String(err);
+  return /json|unexpected end|unexpected token|incomplete json/i.test(msg);
+}
+
+function delay(ms: number): Promise<void> {
+  return new Promise((resolve) => setTimeout(resolve, ms));
 }
 
 function normalizePromptSentence(text: string): string {
@@ -197,10 +212,6 @@ function buildDemoStory(promptText: string, genre: Genre): { title: string; body
   };
 }
 
-function delay(ms: number): Promise<void> {
-  return new Promise((resolve) => setTimeout(resolve, ms));
-}
-
 async function streamDemoStory(
   promptText: string,
   genre: Genre,
@@ -228,12 +239,6 @@ async function streamDemoStory(
   }
 
   return { title, body: assembled, isDemoMode: true };
-}
-
-function isJsonError(err: unknown): boolean {
-  if (err instanceof SyntaxError) return true;
-  const msg = err instanceof Error ? err.message : String(err);
-  return /json|unexpected end|unexpected token|incomplete json/i.test(msg);
 }
 
 function parseFullStoryResponse(rawText: string, fallbackTitle: string): { title: string; body: string } {
@@ -331,8 +336,6 @@ export async function streamRemixStory(
     }
 
     try {
-      // Attempts 1 & 2 use live token streaming; attempt 3 uses single-response generateContent
-      // so SSE chunk-boundary JSON errors cannot block a valid live Gemini response.
       if (attempt < maxAttempts) {
         const responseStream = await ai.models.generateContentStream({
           model,
@@ -439,4 +442,154 @@ export async function streamRemixStory(
     ...fallback,
     error: `Live Gemini call failed (${lastErrorMessage}); showed built-in Demo Storyteller instead.`,
   };
+}
+
+function buildFallbackLuckyTokens(
+  storySoFar: string,
+  remainingMain: number,
+  remainingFree: number,
+): string[] {
+  const trimmed = storySoFar.trim();
+  const pick = <T,>(arr: readonly T[]): T => arr[Math.floor(Math.random() * arr.length)];
+
+  if (remainingMain <= 0) {
+    if (remainingFree <= 0) return [];
+    return [pick(['and', 'in', 'with', 'then', '.', '!']).replace('then', 'while')];
+  }
+
+  if (!trimmed) {
+    const openers: string[][] = [
+      ['Suddenly', 'a'],
+      ['Yesterday', 'the'],
+      ['Captain', 'was'],
+      ['The', 'raccoon'],
+      ['A', 'sparkling'],
+      ['Midnight', 'arrived'],
+    ];
+    const chosen = pick(openers);
+    return filterTokensToBudget(chosen, remainingMain, remainingFree);
+  }
+
+  const continuations: string[][] = [
+    ['the', 'flamingo'],
+    ['juggled', 'a'],
+    ['exploded', '!'],
+    ['whispered', 'to'],
+    ['in', 'pancakes'],
+    ['sprinted', 'over'],
+    ['a', 'accordion'],
+    ['discovered', 'the'],
+    ['.', 'Suddenly'],
+    ['wobbled', 'into'],
+    ['tacos', '!'],
+    ['vanished', 'with'],
+  ];
+
+  const chosen = pick(continuations);
+  return filterTokensToBudget(chosen, remainingMain, remainingFree);
+}
+
+function filterTokensToBudget(
+  rawTokens: string[],
+  remainingMain: number,
+  remainingFree: number,
+): string[] {
+  const accepted: string[] = [];
+  let mainLeft = remainingMain;
+  let freeLeft = remainingFree;
+
+  for (const raw of rawTokens) {
+    const piece = raw.trim();
+    if (!piece || /\s/.test(piece)) continue;
+    const split = splitSingleEntryTokens(piece, true, false);
+    if (!split) continue;
+    for (const tok of split) {
+      if (tok.kind === 'main') {
+        if (mainLeft > 0) {
+          accepted.push(tok.text);
+          mainLeft -= 1;
+        }
+      } else if (freeLeft > 0) {
+        accepted.push(tok.text);
+        freeLeft -= 1;
+      }
+    }
+  }
+  return accepted;
+}
+
+/**
+ * Generates an "I'm Feeling Lucky" turn entry (1 main word + optional free words/punctuation)
+ * obeying the caller's remaining turn budget.
+ */
+export async function generateLuckyTurn(
+  storySoFar: string,
+  remainingMain: number,
+  remainingFree: number,
+): Promise<string[]> {
+  if (!isGeminiConfigured()) {
+    return buildFallbackLuckyTokens(storySoFar, remainingMain, remainingFree);
+  }
+
+  const apiKey = process.env.GEMINI_API_KEY!.trim();
+  const model = getModelName();
+  const ai = new GoogleGenAI({ apiKey });
+
+  const prompt = [
+    `You are playing a lively party game called "Popcorn Remix" where players build a silly, fun story one turn at a time.`,
+    storySoFar.trim().length > 0
+      ? `Story so far:\n"""\n${storySoFar.trim()}\n"""`
+      : `The story has not started yet—you are giving the very first opening turn!`,
+    ``,
+    `Generate the next player's turn as a JSON array of 1 to ${remainingMain + remainingFree} short string tokens.`,
+    `Strict turn budget:`,
+    remainingMain > 0
+      ? `- Include EXACTLY 1 vivid, creative MAIN word (a noun, action verb, adjective, or adverb — NOT an article, preposition, conjunction, pronoun, or form of "be"/"do").`
+      : `- Do NOT include any main words (0 main words left).`,
+    `- Include 0 to ${remainingFree} FREE tokens (articles like a/the, prepositions like in/to/with, conjunctions like and/but, pronouns like he/she/they/it, forms of be/do like is/was/did, OR standalone punctuation like ".", "!", "?", ",").`,
+    `- Free tokens may go BEFORE or AFTER the main word (for example: ["the", "flamingo", "!"], [".", "Suddenly", "she"], ["juggled", "a"], or ["raccoon"]).`,
+    `- Make it grammatical, witty, and fun to continue from!`,
+    `- Return ONLY a valid JSON array of strings, with NO markdown fences and NO extra explanation.`,
+  ].join('\n');
+
+  const maxAttempts = 3;
+  for (let attempt = 1; attempt <= maxAttempts; attempt++) {
+    try {
+      const response = await ai.models.generateContent({
+        model,
+        contents: prompt,
+        config: {
+          temperature: 1.15,
+          maxOutputTokens: 120,
+        },
+      });
+
+      const raw = (response.text ?? '').trim();
+      const cleaned = raw.replace(/^```(?:json)?\s*/i, '').replace(/\s*```$/i, '').trim();
+      const parsed = JSON.parse(cleaned);
+      if (!Array.isArray(parsed)) {
+        throw new SyntaxError('Expected JSON array of tokens');
+      }
+      const strings = parsed.filter((x): x is string => typeof x === 'string' && x.trim().length > 0);
+      const valid = filterTokensToBudget(strings, remainingMain, remainingFree);
+
+      // Ensure we got at least 1 main word if remainingMain > 0
+      const hasMain = valid.some((t) => !isStandalonePunctuation(t) && !isWordFree(t));
+      if (valid.length > 0 && (remainingMain === 0 || hasMain)) {
+        return valid;
+      }
+      throw new Error('Model response did not include a valid main word');
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      if (attempt < maxAttempts && isJsonError(err)) {
+        console.warn(`[gemini-lucky] Attempt ${attempt}/${maxAttempts} JSON error (${msg}); retrying...`);
+        await delay(250 * attempt);
+        continue;
+      }
+      console.warn(`[gemini-lucky] Falling back to built-in lucky word (${msg})`);
+      break;
+    }
+  }
+
+  return buildFallbackLuckyTokens(storySoFar, remainingMain, remainingFree);
 }

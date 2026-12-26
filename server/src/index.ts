@@ -7,21 +7,27 @@ import cors from 'cors';
 import dotenv from 'dotenv';
 import express from 'express';
 import { Server } from 'socket.io';
-import { REACTION_EMOJIS } from '../../shared/genres.js';
+import { MAX_FREE_WORDS_PER_TURN } from '../../shared/freeWords.js';
+import { GENRES, REACTION_EMOJIS, type Genre } from '../../shared/genres.js';
 import type {
+  ChooseGenrePayload,
   CreateRoomPayload,
   JoinRoomPayload,
   ReactionEvent,
   RemixStory,
   RoomActionResponse,
 } from '../../shared/types.js';
-import { isGeminiConfigured, streamRemixStory } from './gemini.js';
-import { formatPopcornStory, RoomManager, type InternalRoom } from './rooms.js';
+import { generateLuckyTurn, isGeminiConfigured, streamRemixStory } from './gemini.js';
+import {
+  createCustomGenre,
+  formatPopcornStory,
+  RoomManager,
+  type InternalRoom,
+} from './rooms.js';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 
-// Load .env from project root whether started via workspace dev or built dist
 const candidateEnvPaths = [
   path.resolve(process.cwd(), '.env'),
   path.resolve(__dirname, '../../.env'),
@@ -50,7 +56,6 @@ app.get('/api/health', (_req, res) => {
   });
 });
 
-// Serve built Vite client in production if present
 const clientDistCandidates = [
   path.resolve(process.cwd(), 'client/dist'),
   path.resolve(__dirname, '../../client/dist'),
@@ -79,6 +84,70 @@ function broadcastRoom(room: InternalRoom): void {
   io.to(room.code).emit('room:state', rooms.toPublicState(room));
 }
 
+function resetRoomTurnTimer(room: InternalRoom): void {
+  rooms.resetTurnTimer(room, (timedOutRoom) => {
+    broadcastRoom(timedOutRoom);
+  });
+}
+
+async function runRemixStream(room: InternalRoom, genre: Genre, jobId: number): Promise<void> {
+  if (room.remixJobId !== jobId) return;
+
+  const promptText = formatPopcornStory(room.words);
+  const story: RemixStory = {
+    id: crypto.randomUUID(),
+    roundNumber: room.roundNumber,
+    genre,
+    promptText,
+    words: [...room.words],
+    title: '',
+    body: '',
+    isStreaming: true,
+    isDemoMode: !isGeminiConfigured(),
+    createdAt: Date.now(),
+  };
+
+  room.phase = 'remixing';
+  room.currentRemix = story;
+  broadcastRoom(room);
+
+  const result = await streamRemixStory(
+    promptText,
+    genre,
+    {
+      onReset: () => {
+        if (room.remixJobId !== jobId || !room.currentRemix) return;
+        room.currentRemix.title = '';
+        room.currentRemix.body = '';
+        io.to(room.code).emit('remix:reset', { remixId: story.id });
+      },
+      onTitle: (title) => {
+        if (room.remixJobId !== jobId || !room.currentRemix) return;
+        room.currentRemix.title = title;
+        io.to(room.code).emit('remix:title', { remixId: story.id, title });
+      },
+      onChunk: (chunk) => {
+        if (room.remixJobId !== jobId || !room.currentRemix) return;
+        room.currentRemix.body += chunk;
+        io.to(room.code).emit('remix:chunk', { remixId: story.id, chunk });
+      },
+    },
+    () => room.remixJobId !== jobId,
+  );
+
+  if (room.remixJobId !== jobId || !room.currentRemix) return;
+
+  room.currentRemix.title = result.title || room.currentRemix.title || `A ${genre.name} Remix`;
+  room.currentRemix.body = result.body || room.currentRemix.body;
+  room.currentRemix.isStreaming = false;
+  room.currentRemix.isDemoMode = result.isDemoMode;
+  room.currentRemix.error = result.error;
+  room.phase = 'reveal';
+
+  room.history = [{ ...room.currentRemix }, ...room.history].slice(0, 30);
+  broadcastRoom(room);
+}
+
 function runSpinAndRemix(room: InternalRoom, isReRemix: boolean): { ok: true } | { ok: false; error: string } {
   const spinResult = rooms.beginSpinForRemix(room, isReRemix);
   if (!spinResult.ok) return spinResult;
@@ -86,64 +155,9 @@ function runSpinAndRemix(room: InternalRoom, isReRemix: boolean): { ok: true } |
   const { genre, jobId, spinDurationMs } = spinResult;
   broadcastRoom(room);
 
-  // Let the wheel complete its dramatic spin + a short reveal beat before streaming begins.
   const revealBeatMs = 900;
-  room.spinTimer = setTimeout(async () => {
-    if (room.remixJobId !== jobId) return;
-
-    const promptText = formatPopcornStory(room.words);
-    const story: RemixStory = {
-      id: crypto.randomUUID(),
-      roundNumber: room.roundNumber,
-      genre,
-      promptText,
-      words: [...room.words],
-      title: '',
-      body: '',
-      isStreaming: true,
-      isDemoMode: !isGeminiConfigured(),
-      createdAt: Date.now(),
-    };
-
-    room.phase = 'remixing';
-    room.currentRemix = story;
-    broadcastRoom(room);
-
-    const result = await streamRemixStory(
-      promptText,
-      genre,
-      {
-        onReset: () => {
-          if (room.remixJobId !== jobId || !room.currentRemix) return;
-          room.currentRemix.title = '';
-          room.currentRemix.body = '';
-          io.to(room.code).emit('remix:reset', { remixId: story.id });
-        },
-        onTitle: (title) => {
-          if (room.remixJobId !== jobId || !room.currentRemix) return;
-          room.currentRemix.title = title;
-          io.to(room.code).emit('remix:title', { remixId: story.id, title });
-        },
-        onChunk: (chunk) => {
-          if (room.remixJobId !== jobId || !room.currentRemix) return;
-          room.currentRemix.body += chunk;
-          io.to(room.code).emit('remix:chunk', { remixId: story.id, chunk });
-        },
-      },
-      () => room.remixJobId !== jobId,
-    );
-
-    if (room.remixJobId !== jobId || !room.currentRemix) return;
-
-    room.currentRemix.title = result.title || room.currentRemix.title || `A ${genre.name} Remix`;
-    room.currentRemix.body = result.body || room.currentRemix.body;
-    room.currentRemix.isStreaming = false;
-    room.currentRemix.isDemoMode = result.isDemoMode;
-    room.currentRemix.error = result.error;
-    room.phase = 'reveal';
-
-    room.history = [{ ...room.currentRemix }, ...room.history].slice(0, 30);
-    broadcastRoom(room);
+  room.spinTimer = setTimeout(() => {
+    void runRemixStream(room, genre, jobId);
   }, spinDurationMs + revealBeatMs);
 
   return { ok: true };
@@ -178,18 +192,32 @@ io.on('connection', (socket) => {
 
   socket.on(
     'room:updateProfile',
-    (updates: { name?: string; avatar?: string; color?: string }) => {
-      const room = rooms.updateProfile(socket.id, updates);
-      if (room) broadcastRoom(room);
+    (
+      updates: { name?: string; avatar?: string; color?: string },
+      cb?: (res: RoomActionResponse) => void,
+    ) => {
+      const result = rooms.updateProfile(socket.id, updates);
+      if (!result.ok) {
+        cb?.({ ok: false, error: result.error });
+        return;
+      }
+      broadcastRoom(result.room);
+      cb?.({ ok: true });
     },
   );
 
   socket.on('room:leave', () => {
     const ctx = rooms.getSocketContext(socket.id);
     const oldCode = ctx?.room.code;
+    const prevTurn = ctx?.room.currentTurnPlayerId;
     const updatedRoom = rooms.leaveRoom(socket.id);
     if (oldCode) socket.leave(oldCode);
-    if (updatedRoom) broadcastRoom(updatedRoom);
+    if (updatedRoom) {
+      if (updatedRoom.phase === 'writing' && updatedRoom.currentTurnPlayerId !== prevTurn) {
+        resetRoomTurnTimer(updatedRoom);
+      }
+      broadcastRoom(updatedRoom);
+    }
   });
 
   socket.on('game:start', (cb?: (res: RoomActionResponse) => void) => {
@@ -198,6 +226,7 @@ io.on('connection', (socket) => {
       cb?.({ ok: false, error: res.error });
       return;
     }
+    resetRoomTurnTimer(res.room);
     broadcastRoom(res.room);
     cb?.({ ok: true });
   });
@@ -210,10 +239,81 @@ io.on('connection', (socket) => {
         cb?.({ ok: false, error: res.error });
         return;
       }
+      // Per rules: 20s timer resets on every word entered and on advancing turn
+      resetRoomTurnTimer(res.room);
       broadcastRoom(res.room);
       cb?.({ ok: true });
     },
   );
+
+  socket.on('game:endTurn', (cb?: (res: RoomActionResponse) => void) => {
+    const res = rooms.endTurn(socket.id);
+    if (!res.ok) {
+      cb?.({ ok: false, error: res.error });
+      return;
+    }
+    resetRoomTurnTimer(res.room);
+    broadcastRoom(res.room);
+    cb?.({ ok: true });
+  });
+
+  socket.on('game:feelingLucky', async (cb?: (res: RoomActionResponse) => void) => {
+    const ctx = rooms.getSocketContext(socket.id);
+    if (!ctx) {
+      cb?.({ ok: false, error: 'Not in a room.' });
+      return;
+    }
+    const { room, player } = ctx;
+    if (room.phase !== 'writing') {
+      cb?.({ ok: false, error: 'Not currently writing a story.' });
+      return;
+    }
+    if (room.currentTurnPlayerId !== player.id) {
+      cb?.({ ok: false, error: 'Wait for your turn to use I’m Feeling Lucky!' });
+      return;
+    }
+    if (room.isLuckyGenerating) {
+      cb?.({ ok: false, error: 'Already generating your lucky entry...' });
+      return;
+    }
+
+    const turnBatchAtStart = room.currentTurnBatchId;
+    const remainingMain = room.mainWordUsedThisTurn ? 0 : 1;
+    const remainingFree = Math.max(0, MAX_FREE_WORDS_PER_TURN - room.freeWordsUsedThisTurn);
+
+    // Pause the 20s timer while Gemini generates the lucky turn
+    room.isLuckyGenerating = true;
+    rooms.clearTurnTimer(room);
+    broadcastRoom(room);
+    cb?.({ ok: true });
+
+    try {
+      const storySoFar = formatPopcornStory(room.words);
+      const tokens = await generateLuckyTurn(storySoFar, remainingMain, remainingFree);
+
+      // Verify room & turn haven't changed while awaiting AI
+      if (
+        room.phase !== 'writing' ||
+        room.currentTurnPlayerId !== player.id ||
+        room.currentTurnBatchId !== turnBatchAtStart
+      ) {
+        room.isLuckyGenerating = false;
+        return;
+      }
+
+      room.isLuckyGenerating = false;
+      rooms.applyLuckyTokens(room, player, tokens);
+      resetRoomTurnTimer(room);
+      broadcastRoom(room);
+    } catch (err) {
+      console.error('[lucky] Failed to apply lucky turn:', err);
+      room.isLuckyGenerating = false;
+      if (room.phase === 'writing') {
+        resetRoomTurnTimer(room);
+        broadcastRoom(room);
+      }
+    }
+  });
 
   socket.on('game:skipTurn', (cb?: (res: RoomActionResponse) => void) => {
     const res = rooms.skipTurn(socket.id);
@@ -221,6 +321,7 @@ io.on('connection', (socket) => {
       cb?.({ ok: false, error: res.error });
       return;
     }
+    resetRoomTurnTimer(res.room);
     broadcastRoom(res.room);
     cb?.({ ok: true });
   });
@@ -231,6 +332,7 @@ io.on('connection', (socket) => {
       cb?.({ ok: false, error: res.error });
       return;
     }
+    resetRoomTurnTimer(res.room);
     broadcastRoom(res.room);
     cb?.({ ok: true });
   });
@@ -242,7 +344,11 @@ io.on('connection', (socket) => {
       return;
     }
     if (res.majorityReached) {
-      runSpinAndRemix(res.room, false);
+      // Hand genre choice (Spin vs Pick vs Custom) to the room leader
+      const openRes = rooms.openGenreChoice(res.room);
+      if (openRes.ok) {
+        broadcastRoom(res.room);
+      }
     } else {
       broadcastRoom(res.room);
     }
@@ -263,8 +369,13 @@ io.on('connection', (socket) => {
       cb?.({ ok: false, error: 'Already remixing!' });
       return;
     }
-    const res = runSpinAndRemix(ctx.room, false);
-    cb?.(res);
+    const openRes = rooms.openGenreChoice(ctx.room);
+    if (!openRes.ok) {
+      cb?.(openRes);
+      return;
+    }
+    broadcastRoom(ctx.room);
+    cb?.({ ok: true });
   });
 
   socket.on('game:reRemix', (cb?: (res: RoomActionResponse) => void) => {
@@ -274,16 +385,73 @@ io.on('connection', (socket) => {
       return;
     }
     if (!ctx.player.isHost) {
-      cb?.({ ok: false, error: 'Only the host can spin for a new genre.' });
+      cb?.({ ok: false, error: 'Only the host can start a new remix.' });
       return;
     }
     if (ctx.room.phase !== 'reveal') {
       cb?.({ ok: false, error: 'Wait for the current remix to finish first!' });
       return;
     }
-    const res = runSpinAndRemix(ctx.room, true);
-    cb?.(res);
+    const openRes = rooms.openGenreChoice(ctx.room);
+    if (!openRes.ok) {
+      cb?.(openRes);
+      return;
+    }
+    broadcastRoom(ctx.room);
+    cb?.({ ok: true });
   });
+
+  socket.on(
+    'game:chooseGenre',
+    (payload: ChooseGenrePayload, cb?: (res: RoomActionResponse) => void) => {
+      const ctx = rooms.getSocketContext(socket.id);
+      if (!ctx) {
+        cb?.({ ok: false, error: 'Not in a room.' });
+        return;
+      }
+      if (!ctx.player.isHost) {
+        cb?.({ ok: false, error: 'Only the room leader can choose the genre or spin!' });
+        return;
+      }
+      if (ctx.room.phase !== 'choose-genre') {
+        cb?.({ ok: false, error: 'Genre selection is not currently open.' });
+        return;
+      }
+
+      if (payload?.mode === 'spin') {
+        const res = runSpinAndRemix(ctx.room, Boolean(ctx.room.lastGenreId));
+        cb?.(res);
+        return;
+      }
+
+      let chosenGenre: Genre | undefined;
+      if (payload?.mode === 'preset') {
+        chosenGenre = GENRES.find((g) => g.id === payload.genreId);
+        if (!chosenGenre) {
+          cb?.({ ok: false, error: 'Pick a valid genre from the list.' });
+          return;
+        }
+      } else if (payload?.mode === 'custom') {
+        const customName = payload.customGenre?.trim() ?? '';
+        if (customName.length < 2) {
+          cb?.({ ok: false, error: 'Enter a custom genre (at least 2 characters).' });
+          return;
+        }
+        chosenGenre = createCustomGenre(customName);
+      } else {
+        cb?.({ ok: false, error: 'Invalid genre selection mode.' });
+        return;
+      }
+
+      const direct = rooms.beginDirectRemix(ctx.room, chosenGenre);
+      if (!direct.ok) {
+        cb?.(direct);
+        return;
+      }
+      cb?.({ ok: true });
+      void runRemixStream(ctx.room, direct.genre, direct.jobId);
+    },
+  );
 
   socket.on('game:newRound', (cb?: (res: RoomActionResponse) => void) => {
     const res = rooms.startNewRound(socket.id);
@@ -291,6 +459,7 @@ io.on('connection', (socket) => {
       cb?.({ ok: false, error: res.error });
       return;
     }
+    resetRoomTurnTimer(res.room);
     broadcastRoom(res.room);
     cb?.({ ok: true });
   });
@@ -312,10 +481,15 @@ io.on('connection', (socket) => {
   });
 
   socket.on('disconnect', () => {
+    const ctx = rooms.getSocketContext(socket.id);
+    const prevTurn = ctx?.room.currentTurnPlayerId;
     const updatedRoom = rooms.handleDisconnect(socket.id, (roomAfterGrace) => {
       broadcastRoom(roomAfterGrace);
     });
     if (updatedRoom) {
+      if (updatedRoom.phase === 'writing' && updatedRoom.currentTurnPlayerId !== prevTurn) {
+        resetRoomTurnTimer(updatedRoom);
+      }
       broadcastRoom(updatedRoom);
     }
   });

@@ -1,6 +1,7 @@
+import type { PunctuationAttach, TokenKind } from './freeWords.js';
 import type { Genre } from './genres.js';
 
-export type RoomPhase = 'lobby' | 'writing' | 'spinning' | 'remixing' | 'reveal';
+export type RoomPhase = 'lobby' | 'writing' | 'choose-genre' | 'spinning' | 'remixing' | 'reveal';
 
 export interface Player {
   id: string;
@@ -19,8 +20,11 @@ export interface WordEntry {
   playerName: string;
   playerColor: string;
   playerAvatar: string;
+  kind: TokenKind;
+  attach?: PunctuationAttach;
   isFreeWord?: boolean;
-  attachedPunctuationToPrev?: string;
+  isLucky?: boolean;
+  turnBatchId?: string;
   createdAt: number;
 }
 
@@ -51,8 +55,13 @@ export interface RoomState {
   roundNumber: number;
   players: Player[];
   currentTurnPlayerId: string | null;
+  onDeckPlayerId: string | null;
+  mainWordUsedThisTurn: boolean;
   freeWordsUsedThisTurn: number;
   maxFreeWordsPerTurn: number;
+  turnDurationMs: number;
+  turnEndsAt: number | null;
+  isLuckyGenerating: boolean;
   words: WordEntry[];
   remixVotePlayerIds: string[];
   minWordsToRemix: number;
@@ -75,6 +84,12 @@ export interface CreateRoomPayload {
   avatar: string;
   color: string;
   playerId?: string;
+}
+
+export interface ChooseGenrePayload {
+  mode: 'spin' | 'preset' | 'custom';
+  genreId?: string;
+  customGenre?: string;
 }
 
 export interface RoomActionResponse {

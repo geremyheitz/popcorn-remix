@@ -1,7 +1,13 @@
 import { useCallback, useEffect, useState } from 'react';
-import { BookOpen, Check, Copy, LogOut } from 'lucide-react';
+import { BookOpen, Check, Copy, LogOut, Volume2, VolumeX } from 'lucide-react';
 import { PLAYER_AVATARS, PLAYER_COLORS } from '../../shared/genres.js';
-import type { ReactionEvent, RoomActionResponse, RoomState } from '../../shared/types.js';
+import type {
+  ChooseGenrePayload,
+  ReactionEvent,
+  RoomActionResponse,
+  RoomState,
+} from '../../shared/types.js';
+import { ChooseGenreScreen } from './components/ChooseGenreScreen.js';
 import { GenreWheel } from './components/GenreWheel.js';
 import { HistoryDrawer } from './components/HistoryDrawer.js';
 import { HomeScreen } from './components/HomeScreen.js';
@@ -73,9 +79,9 @@ export default function App() {
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [copiedCode, setCopiedCode] = useState(false);
   const [historyOpen, setHistoryOpen] = useState(false);
+  const [soundEnabled, setSoundEnabled] = useState(true);
   const [reactions, setReactions] = useState<ReactionEvent[]>([]);
 
-  // Sync URL query param smoothly when entering/leaving a room
   const updateUrlRoom = useCallback((code: string | null) => {
     const url = new URL(window.location.href);
     if (code) {
@@ -87,9 +93,22 @@ export default function App() {
   }, []);
 
   useEffect(() => {
+    const syncAssignedProfile = (nextState: RoomState) => {
+      const current = loadSession();
+      const mine = nextState.players.find((p) => p.id === current.playerId);
+      if (mine && (mine.avatar !== current.avatar || mine.color !== current.color)) {
+        const synced: SavedSession = {
+          ...current,
+          avatar: mine.avatar,
+          color: mine.color,
+        };
+        saveSession(synced);
+        setSession(synced);
+      }
+    };
+
     const handleConnect = () => {
       setIsConnected(true);
-      // Auto-rejoin if this tab already has an active room session (e.g. after refresh or brief disconnect)
       const current = loadSession();
       if (current.roomCode && current.name) {
         socket.emit(
@@ -104,6 +123,7 @@ export default function App() {
           (res: RoomActionResponse) => {
             if (res.ok && res.room) {
               setRoom(res.room);
+              syncAssignedProfile(res.room);
             } else {
               const cleared: SavedSession = { ...current, roomCode: undefined };
               saveSession(cleared);
@@ -121,6 +141,7 @@ export default function App() {
     const handleRoomState = (nextState: RoomState) => {
       setRoom(nextState);
       setActionError(null);
+      syncAssignedProfile(nextState);
     };
 
     const handleRemixReset = (payload: { remixId: string }) => {
@@ -205,11 +226,12 @@ export default function App() {
           setHomeError(res.error ?? 'Could not create room.');
           return;
         }
+        const mine = res.room.players.find((p) => p.id === res.playerId);
         const nextSession: SavedSession = {
           playerId: res.playerId,
           name,
-          avatar,
-          color,
+          avatar: mine?.avatar ?? avatar,
+          color: mine?.color ?? color,
           roomCode: res.room.code,
         };
         saveSession(nextSession);
@@ -232,11 +254,12 @@ export default function App() {
           setHomeError(res.error ?? 'Could not join room.');
           return;
         }
+        const mine = res.room.players.find((p) => p.id === res.playerId);
         const nextSession: SavedSession = {
           playerId: res.playerId,
           name,
-          avatar,
-          color,
+          avatar: mine?.avatar ?? avatar,
+          color: mine?.color ?? color,
           roomCode: res.room.code,
         };
         saveSession(nextSession);
@@ -311,6 +334,16 @@ export default function App() {
 
           <div className="room-header-right">
             <button
+              id="btn-toggle-sound"
+              type="button"
+              className="btn btn-sm"
+              onClick={() => setSoundEnabled((v) => !v)}
+              title={soundEnabled ? 'Mute turn alert chime' : 'Enable turn alert chime'}
+              aria-label={soundEnabled ? 'Mute turn chime' : 'Enable turn chime'}
+            >
+              {soundEnabled ? <Volume2 size={15} /> : <VolumeX size={15} />}
+            </button>
+            <button
               id="btn-open-history"
               type="button"
               className="btn btn-sm"
@@ -348,18 +381,30 @@ export default function App() {
         <LobbyScreen
           room={room}
           playerId={session.playerId}
+          actionError={actionError}
           onStartGame={() => emitGameAction('game:start')}
+          onUpdateProfile={(updates) => emitGameAction('room:updateProfile', updates)}
         />
       ) : room.phase === 'writing' ? (
         <WritingScreen
           room={room}
           playerId={session.playerId}
+          soundEnabled={soundEnabled}
           actionError={actionError}
           onSubmitWord={(word) => emitGameAction('game:submitWord', { word })}
+          onEndTurn={() => emitGameAction('game:endTurn')}
+          onFeelingLucky={() => emitGameAction('game:feelingLucky')}
           onToggleRemixVote={() => emitGameAction('game:toggleRemixVote')}
           onTriggerRemix={() => emitGameAction('game:triggerRemix')}
           onSkipTurn={() => emitGameAction('game:skipTurn')}
           onUndoWord={() => emitGameAction('game:undoWord')}
+        />
+      ) : room.phase === 'choose-genre' ? (
+        <ChooseGenreScreen
+          room={room}
+          playerId={session.playerId}
+          actionError={actionError}
+          onChooseGenre={(payload: ChooseGenrePayload) => emitGameAction('game:chooseGenre', payload)}
         />
       ) : room.phase === 'spinning' && room.spin ? (
         <GenreWheel key={room.spin.spinNonce} spin={room.spin} words={room.words} />

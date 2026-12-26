@@ -1,7 +1,11 @@
 import crypto from 'node:crypto';
 import {
   MAX_FREE_WORDS_PER_TURN,
-  parseWordSubmission,
+  countOpenDoubleQuotes,
+  evaluateTurnInput,
+  formatTokenList,
+  splitSingleEntryTokens,
+  storyEndsSentence,
 } from '../../shared/freeWords.js';
 import { GENRES, PLAYER_AVATARS, PLAYER_COLORS, type Genre } from '../../shared/genres.js';
 import type {
@@ -20,6 +24,7 @@ const ROOM_CODE_ALPHABET = 'ABCDEFGHJKMNPQRSTUVWXYZ';
 const MIN_WORDS_TO_REMIX = 4;
 const DISCONNECT_GRACE_MS = 45_000;
 const SPIN_DURATION_MS = 4_400;
+export const TURN_DURATION_MS = 20_000;
 
 interface InternalPlayer extends Player {
   socketId: string | null;
@@ -32,7 +37,12 @@ export interface InternalRoom {
   roundNumber: number;
   players: InternalPlayer[];
   currentTurnPlayerId: string | null;
+  mainWordUsedThisTurn: boolean;
   freeWordsUsedThisTurn: number;
+  currentTurnBatchId: string;
+  turnEndsAt: number | null;
+  turnTimer?: NodeJS.Timeout;
+  isLuckyGenerating: boolean;
   words: WordEntry[];
   remixVotePlayerIds: Set<string>;
   spin: SpinState | null;
@@ -61,27 +71,34 @@ function sanitizeName(raw: string): string {
   return cleaned.length > 0 ? cleaned : 'Popcorn Fan';
 }
 
-function sanitizeAvatar(raw: string): string {
-  const trimmed = raw?.trim();
-  return trimmed && trimmed.length <= 8 ? trimmed : PLAYER_AVATARS[0];
-}
-
-function sanitizeColor(raw: string, fallbackIndex: number): string {
-  if (typeof raw === 'string' && /^#[0-9a-fA-F]{6}$/.test(raw)) {
-    return raw;
+function formatWordTokenCase(token: string, startsSentence: boolean): string {
+  // Always capitalize standalone pronoun "I" and its contractions (I'm, I've, I'll, I'd)
+  if (/^i(?:['’](?:m|ve|ll|d))?$/i.test(token)) {
+    return `I${token.slice(1)}`;
   }
-  return PLAYER_COLORS[fallbackIndex % PLAYER_COLORS.length];
-}
-
-function capitalizeFirstLetter(token: string): string {
-  // Preserve leading opening punctuation such as ", (, —, ..., ¡, ¿ and capitalize the first letter after it
-  return token.replace(/^([^A-Za-z]*)([a-z])/, (_m, prefix: string, ch: string) => {
-    return `${prefix}${ch.toUpperCase()}`;
-  });
+  if (startsSentence) {
+    return token.replace(/^([^A-Za-z]*)([a-z])/, (_m, prefix: string, ch: string) => {
+      return `${prefix}${ch.toUpperCase()}`;
+    });
+  }
+  return token;
 }
 
 export function formatPopcornStory(words: WordEntry[]): string {
-  return words.map((w) => w.word).join(' ');
+  return formatTokenList(words);
+}
+
+export function createCustomGenre(rawName: string): Genre {
+  const name = rawName.trim().replace(/\s+/g, ' ').slice(0, 48) || 'Surprise Twist';
+  return {
+    id: 'custom',
+    name,
+    tagline: 'Custom team pick!',
+    emoji: '🎲',
+    color: '#7B2CBF',
+    textColor: '#FFFDF7',
+    stylePrompt: `Write in the unmistakable style, tone, pacing, tropes, and voice of: "${name}". Commit wholeheartedly to that exact genre or format!`,
+  };
 }
 
 export class RoomManager {
@@ -109,14 +126,25 @@ export class RoomManager {
   }
 
   toPublicState(room: InternalRoom): RoomState {
+    const connected = room.players.filter((p) => p.connected);
+    const onDeckPlayerId =
+      connected.length >= 2 && room.currentTurnPlayerId
+        ? this.getNextConnectedPlayerId(room, room.currentTurnPlayerId)
+        : null;
+
     return {
       code: room.code,
       phase: room.phase,
       roundNumber: room.roundNumber,
       players: room.players.map(({ socketId: _s, disconnectTimer: _t, ...pub }) => pub),
       currentTurnPlayerId: room.currentTurnPlayerId,
+      onDeckPlayerId: onDeckPlayerId !== room.currentTurnPlayerId ? onDeckPlayerId : null,
+      mainWordUsedThisTurn: room.mainWordUsedThisTurn,
       freeWordsUsedThisTurn: room.freeWordsUsedThisTurn,
       maxFreeWordsPerTurn: MAX_FREE_WORDS_PER_TURN,
+      turnDurationMs: TURN_DURATION_MS,
+      turnEndsAt: room.turnEndsAt,
+      isLuckyGenerating: room.isLuckyGenerating,
       words: room.words,
       remixVotePlayerIds: Array.from(room.remixVotePlayerIds),
       minWordsToRemix: MIN_WORDS_TO_REMIX,
@@ -125,6 +153,38 @@ export class RoomManager {
       history: room.history,
       geminiConfigured: isGeminiConfigured(),
     };
+  }
+
+  private pickUniqueAvatar(room: InternalRoom | null, requested: string, excludePlayerId?: string): string {
+    const taken = new Set(
+      (room?.players ?? [])
+        .filter((p) => p.id !== excludePlayerId)
+        .map((p) => p.avatar),
+    );
+    const cleaned = requested?.trim();
+    if (cleaned && cleaned.length <= 8 && !taken.has(cleaned)) {
+      return cleaned;
+    }
+    for (const candidate of PLAYER_AVATARS) {
+      if (!taken.has(candidate)) return candidate;
+    }
+    return PLAYER_AVATARS[0];
+  }
+
+  private pickUniqueColor(room: InternalRoom | null, requested: string, excludePlayerId?: string): string {
+    const taken = new Set(
+      (room?.players ?? [])
+        .filter((p) => p.id !== excludePlayerId)
+        .map((p) => p.color.toUpperCase()),
+    );
+    const cleaned = requested?.trim();
+    if (cleaned && /^#[0-9a-fA-F]{6}$/.test(cleaned) && !taken.has(cleaned.toUpperCase())) {
+      return cleaned;
+    }
+    for (const candidate of PLAYER_COLORS) {
+      if (!taken.has(candidate.toUpperCase())) return candidate;
+    }
+    return PLAYER_COLORS[0];
   }
 
   createRoom(socketId: string, payload: CreateRoomPayload): { room: InternalRoom; playerId: string } {
@@ -137,8 +197,8 @@ export class RoomManager {
     const host: InternalPlayer = {
       id: playerId,
       name: sanitizeName(payload.name),
-      avatar: sanitizeAvatar(payload.avatar),
-      color: sanitizeColor(payload.color, 0),
+      avatar: this.pickUniqueAvatar(null, payload.avatar),
+      color: this.pickUniqueColor(null, payload.color),
       isHost: true,
       connected: true,
       joinedAt: now,
@@ -151,7 +211,11 @@ export class RoomManager {
       roundNumber: 1,
       players: [host],
       currentTurnPlayerId: host.id,
+      mainWordUsedThisTurn: false,
       freeWordsUsedThisTurn: 0,
+      currentTurnBatchId: crypto.randomUUID(),
+      turnEndsAt: null,
+      isLuckyGenerating: false,
       words: [],
       remixVotePlayerIds: new Set(),
       spin: null,
@@ -171,7 +235,7 @@ export class RoomManager {
   joinRoom(
     socketId: string,
     payload: JoinRoomPayload,
-  ): { ok: true; room: InternalRoom; playerId: string } | { ok: false; error: string } {
+  ): { ok: true; room: InternalRoom; playerId: string; assignedAvatar: string; assignedColor: string } | { ok: false; error: string } {
     const code = payload.code.trim().toUpperCase();
     const room = this.rooms.get(code);
     if (!room) {
@@ -197,13 +261,24 @@ export class RoomManager {
       existingPlayer.socketId = socketId;
       existingPlayer.connected = true;
       if (payload.name?.trim()) existingPlayer.name = sanitizeName(payload.name);
-      if (payload.avatar?.trim()) existingPlayer.avatar = sanitizeAvatar(payload.avatar);
-      if (payload.color?.trim()) existingPlayer.color = sanitizeColor(payload.color, 0);
+      // Keep unique avatar/color on reconnect
+      if (payload.avatar?.trim()) {
+        existingPlayer.avatar = this.pickUniqueAvatar(room, payload.avatar, existingPlayer.id);
+      }
+      if (payload.color?.trim()) {
+        existingPlayer.color = this.pickUniqueColor(room, payload.color, existingPlayer.id);
+      }
 
       this.socketIndex.set(socketId, { code, playerId: existingPlayer.id });
       this.ensureHostAndTurn(room);
       room.updatedAt = Date.now();
-      return { ok: true, room, playerId: existingPlayer.id };
+      return {
+        ok: true,
+        room,
+        playerId: existingPlayer.id,
+        assignedAvatar: existingPlayer.avatar,
+        assignedColor: existingPlayer.color,
+      };
     }
 
     if (room.players.length >= 16) {
@@ -211,11 +286,14 @@ export class RoomManager {
     }
 
     const playerId = requestedId || crypto.randomUUID();
+    const assignedAvatar = this.pickUniqueAvatar(room, payload.avatar);
+    const assignedColor = this.pickUniqueColor(room, payload.color);
+
     const newPlayer: InternalPlayer = {
       id: playerId,
       name: sanitizeName(payload.name),
-      avatar: sanitizeAvatar(payload.avatar),
-      color: sanitizeColor(payload.color, room.players.length),
+      avatar: assignedAvatar,
+      color: assignedColor,
       isHost: room.players.length === 0,
       connected: true,
       joinedAt: Date.now(),
@@ -226,27 +304,46 @@ export class RoomManager {
     this.socketIndex.set(socketId, { code, playerId });
     this.ensureHostAndTurn(room);
     room.updatedAt = Date.now();
-    return { ok: true, room, playerId };
+    return { ok: true, room, playerId, assignedAvatar, assignedColor };
   }
 
   updateProfile(
     socketId: string,
     updates: { name?: string; avatar?: string; color?: string },
-  ): InternalRoom | null {
+  ): { ok: true; room: InternalRoom } | { ok: false; error: string } {
     const ctx = this.getSocketContext(socketId);
-    if (!ctx) return null;
+    if (!ctx) return { ok: false, error: 'Not in a room.' };
+
+    const { room, player } = ctx;
+
+    if (typeof updates.avatar === 'string' && updates.avatar.trim()) {
+      const requested = updates.avatar.trim();
+      const takenByOther = room.players.some((p) => p.id !== player.id && p.avatar === requested);
+      if (takenByOther) {
+        return { ok: false, error: 'Another player already picked that symbol!' };
+      }
+      if (requested.length <= 8) {
+        player.avatar = requested;
+      }
+    }
+
+    if (typeof updates.color === 'string' && /^#[0-9a-fA-F]{6}$/.test(updates.color.trim())) {
+      const requested = updates.color.trim();
+      const takenByOther = room.players.some(
+        (p) => p.id !== player.id && p.color.toUpperCase() === requested.toUpperCase(),
+      );
+      if (takenByOther) {
+        return { ok: false, error: 'Another player already picked that color!' };
+      }
+      player.color = requested;
+    }
 
     if (typeof updates.name === 'string') {
-      ctx.player.name = sanitizeName(updates.name);
+      player.name = sanitizeName(updates.name);
     }
-    if (typeof updates.avatar === 'string') {
-      ctx.player.avatar = sanitizeAvatar(updates.avatar);
-    }
-    if (typeof updates.color === 'string') {
-      ctx.player.color = sanitizeColor(updates.color, 0);
-    }
-    ctx.room.updatedAt = Date.now();
-    return ctx.room;
+
+    room.updatedAt = Date.now();
+    return { ok: true, room };
   }
 
   handleDisconnect(socketId: string, onRoomUpdated: (room: InternalRoom) => void): InternalRoom | null {
@@ -302,6 +399,37 @@ export class RoomManager {
     return room;
   }
 
+  clearTurnTimer(room: InternalRoom): void {
+    if (room.turnTimer) {
+      clearTimeout(room.turnTimer);
+      room.turnTimer = undefined;
+    }
+    room.turnEndsAt = null;
+  }
+
+  resetTurnTimer(room: InternalRoom, onTimeout: (room: InternalRoom) => void): void {
+    this.clearTurnTimer(room);
+    if (room.phase !== 'writing' || room.isLuckyGenerating) return;
+    const connected = room.players.filter((p) => p.connected);
+    if (connected.length === 0) return;
+
+    room.turnEndsAt = Date.now() + TURN_DURATION_MS;
+    room.turnTimer = setTimeout(() => {
+      if (room.phase !== 'writing' || room.isLuckyGenerating) return;
+      this.advanceTurn(room);
+      this.resetTurnTimer(room, onTimeout);
+      onTimeout(room);
+    }, TURN_DURATION_MS);
+  }
+
+  private advanceTurn(room: InternalRoom): void {
+    room.mainWordUsedThisTurn = false;
+    room.freeWordsUsedThisTurn = 0;
+    room.currentTurnBatchId = crypto.randomUUID();
+    room.currentTurnPlayerId = this.getNextConnectedPlayerId(room, room.currentTurnPlayerId);
+    room.updatedAt = Date.now();
+  }
+
   startGame(socketId: string): { ok: true; room: InternalRoom } | { ok: false; error: string } {
     const ctx = this.getSocketContext(socketId);
     if (!ctx) return { ok: false, error: 'Not in a room.' };
@@ -312,13 +440,17 @@ export class RoomManager {
     if (connected.length === 0) return { ok: false, error: 'No active players in room.' };
 
     this.cancelPendingSpinOrStream(room);
+    this.clearTurnTimer(room);
     room.phase = 'writing';
     room.words = [];
     room.remixVotePlayerIds.clear();
     room.spin = null;
     room.currentRemix = null;
     room.currentTurnPlayerId = connected[0].id;
+    room.mainWordUsedThisTurn = false;
     room.freeWordsUsedThisTurn = 0;
+    room.currentTurnBatchId = crypto.randomUUID();
+    room.isLuckyGenerating = false;
     room.updatedAt = Date.now();
     return { ok: true, room };
   }
@@ -326,7 +458,7 @@ export class RoomManager {
   submitWord(
     socketId: string,
     rawWord: string,
-  ): { ok: true; room: InternalRoom; entry: WordEntry } | { ok: false; error: string } {
+  ): { ok: true; room: InternalRoom; entries: WordEntry[]; turnEnded: boolean } | { ok: false; error: string } {
     const ctx = this.getSocketContext(socketId);
     if (!ctx) return { ok: false, error: 'Not in a room.' };
 
@@ -337,65 +469,149 @@ export class RoomManager {
     if (room.currentTurnPlayerId !== player.id) {
       return { ok: false, error: 'Hold tight—it is someone else’s turn!' };
     }
+    if (room.isLuckyGenerating) {
+      return { ok: false, error: 'Hang on—I’m Feeling Lucky is generating your turn!' };
+    }
 
     const trimmed = rawWord.trim();
     if (!trimmed) {
-      return { ok: false, error: 'Type one word before submitting.' };
+      return { ok: false, error: 'Type a word or punctuation before submitting.' };
     }
     if (/\s/.test(trimmed)) {
-      return { ok: false, error: 'One word only! No spaces allowed.' };
+      return { ok: false, error: 'One word (or punctuation) at a time—no spaces allowed.' };
     }
     if (trimmed.length > 40) {
-      return { ok: false, error: 'Keep your word under 40 characters.' };
+      return { ok: false, error: 'Keep your entry under 40 characters.' };
     }
 
-    const parsed = parseWordSubmission(trimmed, room.words.length > 0, room.freeWordsUsedThisTurn);
-    if (!parsed || !parsed.wordToken) {
-      return { ok: false, error: 'Enter a valid single word.' };
+    const evaluated = evaluateTurnInput(
+      trimmed,
+      room.words.length > 0,
+      countOpenDoubleQuotes(room.words),
+      {
+        mainWordUsed: room.mainWordUsedThisTurn,
+        freeWordsUsed: room.freeWordsUsedThisTurn,
+      },
+    );
+
+    if (!evaluated) {
+      return { ok: false, error: 'Enter a valid word or punctuation mark.' };
+    }
+    if (!evaluated.validForBudget) {
+      return { ok: false, error: evaluated.error ?? 'That exceeds your remaining words for this turn.' };
     }
 
-    // Attach smart leading sentence/clause punctuation (. ! ? , ; :) to the previous word
-    let attachedPunctuationToPrev: string | undefined;
-    if (parsed.attachToPrevious && room.words.length > 0) {
-      const prevEntry = room.words[room.words.length - 1];
-      if (!prevEntry.word.endsWith(parsed.attachToPrevious)) {
-        prevEntry.word = `${prevEntry.word}${parsed.attachToPrevious}`;
-        attachedPunctuationToPrev = parsed.attachToPrevious;
+    const addedEntries: WordEntry[] = [];
+    for (const tok of evaluated.tokens) {
+      const startsSentence = storyEndsSentence(room.words);
+      const formattedText =
+        tok.kind === 'punctuation'
+          ? tok.text
+          : formatWordTokenCase(tok.text, startsSentence);
+
+      const entry: WordEntry = {
+        id: crypto.randomUUID(),
+        word: formattedText,
+        playerId: player.id,
+        playerName: player.name,
+        playerColor: player.color,
+        playerAvatar: player.avatar,
+        kind: tok.kind,
+        attach: tok.attach,
+        isFreeWord: tok.kind !== 'main',
+        turnBatchId: room.currentTurnBatchId,
+        createdAt: Date.now(),
+      };
+      room.words.push(entry);
+      addedEntries.push(entry);
+    }
+
+    if (evaluated.mainCount > 0) room.mainWordUsedThisTurn = true;
+    room.freeWordsUsedThisTurn += evaluated.freeCount;
+
+    const turnEnded = evaluated.wouldAutoEndTurn;
+    if (turnEnded) {
+      this.advanceTurn(room);
+    } else {
+      room.updatedAt = Date.now();
+    }
+
+    return { ok: true, room, entries: addedEntries, turnEnded };
+  }
+
+  endTurn(socketId: string): { ok: true; room: InternalRoom } | { ok: false; error: string } {
+    const ctx = this.getSocketContext(socketId);
+    if (!ctx) return { ok: false, error: 'Not in a room.' };
+
+    const { room, player } = ctx;
+    if (room.phase !== 'writing') return { ok: false, error: 'Not in writing phase.' };
+    if (room.currentTurnPlayerId !== player.id) {
+      return { ok: false, error: 'It is not your turn.' };
+    }
+    if (!room.mainWordUsedThisTurn) {
+      return { ok: false, error: 'Add your main word before ending your turn!' };
+    }
+    if (room.isLuckyGenerating) {
+      return { ok: false, error: 'Wait for I’m Feeling Lucky to finish.' };
+    }
+
+    this.advanceTurn(room);
+    return { ok: true, room };
+  }
+
+  applyLuckyTokens(
+    room: InternalRoom,
+    player: InternalPlayer,
+    rawTokens: string[],
+  ): WordEntry[] {
+    const added: WordEntry[] = [];
+    let mainLeft = room.mainWordUsedThisTurn ? 0 : 1;
+    let freeLeft = Math.max(0, MAX_FREE_WORDS_PER_TURN - room.freeWordsUsedThisTurn);
+
+    for (const raw of rawTokens) {
+      const split = splitSingleEntryTokens(
+        raw,
+        room.words.length > 0,
+        countOpenDoubleQuotes(room.words),
+      );
+      if (!split) continue;
+
+      for (const tok of split) {
+        if (tok.kind === 'main') {
+          if (mainLeft <= 0) continue;
+          mainLeft -= 1;
+        } else {
+          if (freeLeft <= 0) continue;
+          freeLeft -= 1;
+        }
+
+        const startsSentence = storyEndsSentence(room.words);
+        const formattedText =
+          tok.kind === 'punctuation'
+            ? tok.text
+            : formatWordTokenCase(tok.text, startsSentence);
+
+        const entry: WordEntry = {
+          id: crypto.randomUUID(),
+          word: formattedText,
+          playerId: player.id,
+          playerName: player.name,
+          playerColor: player.color,
+          playerAvatar: player.avatar,
+          kind: tok.kind,
+          attach: tok.attach,
+          isFreeWord: tok.kind !== 'main',
+          isLucky: true,
+          turnBatchId: room.currentTurnBatchId,
+          createdAt: Date.now(),
+        };
+        room.words.push(entry);
+        added.push(entry);
       }
     }
 
-    // Auto-capitalize the first letter of the story or right after sentence-ending punctuation
-    const prevWord = room.words[room.words.length - 1]?.word;
-    const startsSentence = !prevWord || /[.!?]["'”’)\]]*$/.test(prevWord);
-    let formattedWord = parsed.wordToken;
-    if (startsSentence) {
-      formattedWord = capitalizeFirstLetter(formattedWord);
-    }
-
-    const entry: WordEntry = {
-      id: crypto.randomUUID(),
-      word: formattedWord,
-      playerId: player.id,
-      playerName: player.name,
-      playerColor: player.color,
-      playerAvatar: player.avatar,
-      isFreeWord: parsed.continuesTurn,
-      attachedPunctuationToPrev,
-      createdAt: Date.now(),
-    };
-
-    room.words.push(entry);
-
-    if (parsed.continuesTurn) {
-      room.freeWordsUsedThisTurn += 1;
-      // Keep the turn with the same player until they enter a main word (or reach 2 free words)
-    } else {
-      room.freeWordsUsedThisTurn = 0;
-      room.currentTurnPlayerId = this.getNextConnectedPlayerId(room, player.id);
-    }
-
-    room.updatedAt = Date.now();
-    return { ok: true, room, entry };
+    this.advanceTurn(room);
+    return added;
   }
 
   skipTurn(socketId: string): { ok: true; room: InternalRoom } | { ok: false; error: string } {
@@ -404,12 +620,8 @@ export class RoomManager {
     if (!ctx.player.isHost) return { ok: false, error: 'Only the host can skip a turn.' };
     if (ctx.room.phase !== 'writing') return { ok: false, error: 'Not in writing phase.' };
 
-    ctx.room.currentTurnPlayerId = this.getNextConnectedPlayerId(
-      ctx.room,
-      ctx.room.currentTurnPlayerId,
-    );
-    ctx.room.freeWordsUsedThisTurn = 0;
-    ctx.room.updatedAt = Date.now();
+    ctx.room.isLuckyGenerating = false;
+    this.advanceTurn(ctx.room);
     return { ok: true, room: ctx.room };
   }
 
@@ -421,33 +633,32 @@ export class RoomManager {
     if (ctx.room.words.length === 0) return { ok: false, error: 'No words to undo yet.' };
 
     const removed = ctx.room.words.pop()!;
-
-    // Restore previous word if this word had attached closing punctuation to it
-    if (removed.attachedPunctuationToPrev && ctx.room.words.length > 0) {
-      const prev = ctx.room.words[ctx.room.words.length - 1];
-      if (prev.word.endsWith(removed.attachedPunctuationToPrev)) {
-        prev.word = prev.word.slice(0, -removed.attachedPunctuationToPrev.length);
-      }
-    }
-
     const stillConnected = ctx.room.players.some(
       (p) => p.id === removed.playerId && p.connected,
     );
+
     if (stillConnected) {
       ctx.room.currentTurnPlayerId = removed.playerId;
-      // Recount consecutive trailing continuing free words by this player for the current turn
-      let trailingFree = 0;
-      for (let i = ctx.room.words.length - 1; i >= 0 && trailingFree < MAX_FREE_WORDS_PER_TURN; i--) {
+      const batchId = removed.turnBatchId ?? crypto.randomUUID();
+      ctx.room.currentTurnBatchId = batchId;
+
+      let mainUsed = false;
+      let freeCount = 0;
+      for (let i = ctx.room.words.length - 1; i >= 0; i--) {
         const w = ctx.room.words[i];
-        if (w.playerId === removed.playerId && w.isFreeWord) {
-          trailingFree += 1;
+        if (w.playerId === removed.playerId && w.turnBatchId === batchId) {
+          if (w.kind === 'main') mainUsed = true;
+          else freeCount += 1;
         } else {
           break;
         }
       }
-      ctx.room.freeWordsUsedThisTurn = trailingFree;
+      ctx.room.mainWordUsedThisTurn = mainUsed;
+      ctx.room.freeWordsUsedThisTurn = Math.min(freeCount, MAX_FREE_WORDS_PER_TURN);
     } else {
+      ctx.room.mainWordUsedThisTurn = false;
       ctx.room.freeWordsUsedThisTurn = 0;
+      ctx.room.currentTurnBatchId = crypto.randomUUID();
     }
 
     if (ctx.room.words.length < MIN_WORDS_TO_REMIX) {
@@ -493,6 +704,23 @@ export class RoomManager {
     return { ok: true, room, majorityReached };
   }
 
+  openGenreChoice(room: InternalRoom): { ok: true } | { ok: false; error: string } {
+    if (room.words.length < MIN_WORDS_TO_REMIX) {
+      return {
+        ok: false,
+        error: `Add at least ${MIN_WORDS_TO_REMIX} words before remixing!`,
+      };
+    }
+    this.cancelPendingSpinOrStream(room);
+    this.clearTurnTimer(room);
+    room.isLuckyGenerating = false;
+    room.remixVotePlayerIds.clear();
+    room.spin = null;
+    room.phase = 'choose-genre';
+    room.updatedAt = Date.now();
+    return { ok: true };
+  }
+
   beginSpinForRemix(
     room: InternalRoom,
     isReRemix: boolean,
@@ -505,6 +733,7 @@ export class RoomManager {
     }
 
     this.cancelPendingSpinOrStream(room);
+    this.clearTurnTimer(room);
 
     const eligibleGenres =
       isReRemix && room.lastGenreId
@@ -527,6 +756,29 @@ export class RoomManager {
     return { ok: true, genre, jobId: room.remixJobId, spinDurationMs: SPIN_DURATION_MS };
   }
 
+  beginDirectRemix(
+    room: InternalRoom,
+    genre: Genre,
+  ): { ok: true; genre: Genre; jobId: number } | { ok: false; error: string } {
+    if (room.words.length < MIN_WORDS_TO_REMIX) {
+      return {
+        ok: false,
+        error: `Add at least ${MIN_WORDS_TO_REMIX} words before remixing!`,
+      };
+    }
+
+    this.cancelPendingSpinOrStream(room);
+    this.clearTurnTimer(room);
+
+    room.lastGenreId = genre.id;
+    room.remixJobId += 1;
+    room.remixVotePlayerIds.clear();
+    room.spin = null;
+    room.updatedAt = Date.now();
+
+    return { ok: true, genre, jobId: room.remixJobId };
+  }
+
   startNewRound(socketId: string): { ok: true; room: InternalRoom } | { ok: false; error: string } {
     const ctx = this.getSocketContext(socketId);
     if (!ctx) return { ok: false, error: 'Not in a room.' };
@@ -537,6 +789,7 @@ export class RoomManager {
     if (connected.length === 0) return { ok: false, error: 'No active players.' };
 
     this.cancelPendingSpinOrStream(room);
+    this.clearTurnTimer(room);
     room.roundNumber += 1;
     room.phase = 'writing';
     room.words = [];
@@ -544,7 +797,10 @@ export class RoomManager {
     room.spin = null;
     room.currentRemix = null;
     room.currentTurnPlayerId = connected[(room.roundNumber - 1) % connected.length].id;
+    room.mainWordUsedThisTurn = false;
     room.freeWordsUsedThisTurn = 0;
+    room.currentTurnBatchId = crypto.randomUUID();
+    room.isLuckyGenerating = false;
     room.updatedAt = Date.now();
     return { ok: true, room };
   }
@@ -585,12 +841,15 @@ export class RoomManager {
     const activeTurnStillConnected = connected.some((p) => p.id === room.currentTurnPlayerId);
     if (!activeTurnStillConnected) {
       room.currentTurnPlayerId = this.getNextConnectedPlayerId(room, room.currentTurnPlayerId);
+      room.mainWordUsedThisTurn = false;
       room.freeWordsUsedThisTurn = 0;
+      room.currentTurnBatchId = crypto.randomUUID();
     }
   }
 
   private cleanupRoom(room: InternalRoom): void {
     this.cancelPendingSpinOrStream(room);
+    this.clearTurnTimer(room);
     for (const p of room.players) {
       if (p.disconnectTimer) clearTimeout(p.disconnectTimer);
     }

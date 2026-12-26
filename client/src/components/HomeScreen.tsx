@@ -72,18 +72,21 @@ export function HomeScreen({
           <div className="step-row">
             <span className="step-num step-num-2">2</span>
             <div>
-              <strong>Pop Words Around the Circle</strong>
+              <strong>Pop Words on a 20s Clock</strong>
               <p>
-                Drop up to 2 free words (like <em>the</em>, <em>in</em>, <em>and</em>) before your
-                main word, with punctuation before or after.
+                Add 1 main word plus up to 2 free words or punctuation (before or after)—or hit{' '}
+                <em>Feeling Lucky</em> for an AI surprise!
               </p>
             </div>
           </div>
           <div className="step-row">
             <span className="step-num step-num-3">3</span>
             <div>
-              <strong>Spin &amp; Remix Live</strong>
-              <p>Land on Film Noir, Space Opera, Nature Doc, or 9 more genres—and re-spin as many times as you want!</p>
+              <strong>Pick or Spin the Genre</strong>
+              <p>
+                When the group votes to remix, the leader can spin the Genre Wheel, pick a genre, or
+                invent a custom one!
+              </p>
             </div>
           </div>
         </div>

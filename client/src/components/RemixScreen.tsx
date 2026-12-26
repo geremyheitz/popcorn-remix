@@ -134,7 +134,7 @@ export function RemixScreen({
                   onClick={onReRemix}
                 >
                   <Dices size={19} />
-                  Spin &amp; Re-Remix Genre
+                  Re-Remix in Another Genre
                 </button>
                 <button
                   id="btn-new-round"
@@ -172,7 +172,7 @@ export function RemixScreen({
 
       <aside className="prompt-sidebar" aria-label="Original 1-word popcorn prompt">
         <section className="card card-warm">
-          <h2 style={{ fontSize: '1.25rem', marginBottom: 6 }}>Original 1-Word Prompt</h2>
+          <h2 style={{ fontSize: '1.25rem', marginBottom: 6 }}>Original Popcorn Prompt</h2>
           <p
             style={{
               margin: '0 0 14px',
@@ -181,16 +181,18 @@ export function RemixScreen({
               color: 'var(--ink-secondary)',
             }}
           >
-            Built word-by-word by the circle ({remix.words.length} words):
+            Built around the circle ({remix.words.length} entries):
           </p>
 
           <div className="prompt-words-compact">
             {remix.words.map((entry) => (
               <span
                 key={entry.id}
-                className="prompt-word-tag"
+                className={`prompt-word-tag ${entry.attach === 'prev' ? 'attach-prev' : ''} ${
+                  entry.attach === 'next' ? 'attach-next' : ''
+                }`}
                 style={{ '--word-color': entry.playerColor } as React.CSSProperties}
-                title={`Added by ${entry.playerName}`}
+                title={`Added by ${entry.playerName}${entry.isLucky ? ' (🍀 Lucky)' : ''}`}
               >
                 {entry.word}
               </span>

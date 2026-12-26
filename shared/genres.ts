@@ -151,14 +151,22 @@ export const PLAYER_AVATARS = [
 ] as const;
 
 export const PLAYER_COLORS = [
-  '#E63956',
-  '#1D70B8',
-  '#0D9D72',
-  '#E86A17',
-  '#8E44AD',
-  '#0B8793',
-  '#C98A00',
-  '#C93B7E',
+  '#E63956', // Cherry
+  '#1D70B8', // Cobalt
+  '#0D9D72', // Emerald
+  '#E86A17', // Tangerine
+  '#8E44AD', // Berry
+  '#0B8793', // Teal
+  '#C98A00', // Marigold
+  '#C93B7E', // Rose
+  '#2F52E0', // Royal Blue
+  '#D64527', // Vermilion
+  '#2E7D32', // Forest
+  '#6D4C41', // Cocoa
+  '#00838F', // Cyan Deep
+  '#AD1457', // Magenta
+  '#5E35B1', // Indigo
+  '#558B2F', // Olive Lime
 ] as const;
 
 export const REACTION_EMOJIS = ['🍿', '😂', '🔥', '🤯', '👏', '💀'] as const;

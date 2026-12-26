@@ -1,30 +1,74 @@
 import { useEffect, useMemo, useRef, useState, type FormEvent } from 'react';
-import { Crown, RotateCcw, Send, SkipForward, Sparkles, Vote } from 'lucide-react';
 import {
-  LEADING_CLOSE_PUNCTUATION,
-  LEADING_OPEN_PUNCTUATION,
+  CheckCircle2,
+  Clock,
+  Crown,
+  Dices,
+  RotateCcw,
+  Send,
+  SkipForward,
+  Sparkles,
+  Vote,
+  Zap,
+} from 'lucide-react';
+import {
   QUICK_FREE_WORDS,
-  TRAILING_PUNCTUATION,
-  parseWordSubmission,
+  countOpenDoubleQuotes,
+  evaluateTurnInput,
+  storyEndsSentence,
 } from '../../../shared/freeWords.js';
 import type { RoomState } from '../../../shared/types.js';
 
 interface WritingScreenProps {
   room: RoomState;
   playerId: string;
+  soundEnabled: boolean;
   actionError: string | null;
   onSubmitWord: (word: string) => void;
+  onEndTurn: () => void;
+  onFeelingLucky: () => void;
   onToggleRemixVote: () => void;
   onTriggerRemix: () => void;
   onSkipTurn: () => void;
   onUndoWord: () => void;
 }
 
+function playTurnChime() {
+  try {
+    const AudioCtx = window.AudioContext || (window as unknown as { webkitAudioContext?: typeof AudioContext }).webkitAudioContext;
+    if (!AudioCtx) return;
+    const ctx = new AudioCtx();
+    const now = ctx.currentTime;
+    const notes = [523.25, 659.25, 783.99]; // Cheerful C5-E5-G5 pop arpeggio
+    notes.forEach((freq, i) => {
+      const osc = ctx.createOscillator();
+      const gain = ctx.createGain();
+      osc.type = 'triangle';
+      osc.frequency.setValueAtTime(freq, now + i * 0.065);
+      gain.gain.setValueAtTime(0.001, now + i * 0.065);
+      gain.gain.exponentialRampToValueAtTime(0.14, now + i * 0.065 + 0.015);
+      gain.gain.exponentialRampToValueAtTime(0.001, now + i * 0.065 + 0.18);
+      osc.connect(gain);
+      gain.connect(ctx.destination);
+      osc.start(now + i * 0.065);
+      osc.stop(now + i * 0.065 + 0.2);
+    });
+    setTimeout(() => {
+      void ctx.close();
+    }, 600);
+  } catch {
+    // Ignore audio context autoplay restrictions
+  }
+}
+
 export function WritingScreen({
   room,
   playerId,
+  soundEnabled,
   actionError,
   onSubmitWord,
+  onEndTurn,
+  onFeelingLucky,
   onToggleRemixVote,
   onTriggerRemix,
   onSkipTurn,
@@ -33,11 +77,15 @@ export function WritingScreen({
   const [word, setWord] = useState('');
   const [localHint, setLocalHint] = useState<string | null>(null);
   const [showFreeWordTray, setShowFreeWordTray] = useState(true);
+  const [justBecameMyTurn, setJustBecameMyTurn] = useState(false);
+  const [nowMs, setNowMs] = useState(() => Date.now());
   const inputRef = useRef<HTMLInputElement>(null);
+  const prevIsMyTurnRef = useRef<boolean>(false);
 
   const me = room.players.find((p) => p.id === playerId);
   const isHost = Boolean(me?.isHost);
   const isMyTurn = room.currentTurnPlayerId === playerId;
+  const isOnDeck = room.onDeckPlayerId === playerId && !isMyTurn;
   const activePlayer = room.players.find((p) => p.id === room.currentTurnPlayerId);
 
   const connectedPlayers = room.players.filter((p) => p.connected);
@@ -46,31 +94,73 @@ export function WritingScreen({
   const hasVoted = room.remixVotePlayerIds.includes(playerId);
   const canRemix = room.words.length >= room.minWordsToRemix;
   const hasPreviousWord = room.words.length > 0;
-  const prevWordText = hasPreviousWord ? room.words[room.words.length - 1].word : '';
+  const hasOpenDoubleQuote = useMemo(() => countOpenDoubleQuotes(room.words), [room.words]);
 
   const freeWordsRemaining = Math.max(0, room.maxFreeWordsPerTurn - room.freeWordsUsedThisTurn);
   const sentenceCount = room.words.filter((w) => /[.!?]["'”’)\]]*$/.test(w.word)).length;
 
-  const parsedPreview = useMemo(
-    () => parseWordSubmission(word, hasPreviousWord, room.freeWordsUsedThisTurn),
-    [word, hasPreviousWord, room.freeWordsUsedThisTurn],
+  const evaluatedInput = useMemo(
+    () =>
+      evaluateTurnInput(word, hasPreviousWord, hasOpenDoubleQuote, {
+        mainWordUsed: room.mainWordUsedThisTurn,
+        freeWordsUsed: room.freeWordsUsedThisTurn,
+      }),
+    [word, hasPreviousWord, hasOpenDoubleQuote, room.mainWordUsedThisTurn, room.freeWordsUsedThisTurn],
   );
 
-  const storyStartsSentence =
-    !hasPreviousWord || /[.!?]["'”’)\]]*$/.test(prevWordText);
-  const startsSentence =
-    storyStartsSentence ||
-    /[.!?]["'”’)\]]*$/.test(`${prevWordText}${parsedPreview?.attachToPrevious ?? ''}`);
+  const storyStartsSentence = useMemo(() => storyEndsSentence(room.words), [room.words]);
+  const startsSentence = useMemo(() => {
+    if (storyStartsSentence) return true;
+    const firstTok = evaluatedInput?.tokens[0];
+    return Boolean(firstTok?.kind === 'punctuation' && /[.!?]$/.test(firstTok.text));
+  }, [storyStartsSentence, evaluatedInput]);
+
+  // Smooth 100ms countdown tick for the 20s turn timer
+  useEffect(() => {
+    if (!room.turnEndsAt || room.isLuckyGenerating) return;
+    const id = window.setInterval(() => {
+      setNowMs(Date.now());
+    }, 100);
+    return () => window.clearInterval(id);
+  }, [room.turnEndsAt, room.isLuckyGenerating]);
+
+  const remainingMs =
+    room.turnEndsAt && !room.isLuckyGenerating ? Math.max(0, room.turnEndsAt - nowMs) : room.turnDurationMs;
+  const remainingSeconds = Math.ceil(remainingMs / 1000);
+  const timerPercent = Math.max(0, Math.min(100, (remainingMs / Math.max(1, room.turnDurationMs)) * 100));
+  const timerUrgent = !room.isLuckyGenerating && room.turnEndsAt !== null && remainingSeconds <= 5;
+
+  // Vibrate phone, play optional chime, and flash spotlight when it becomes YOUR turn!
+  useEffect(() => {
+    const wasMyTurn = prevIsMyTurnRef.current;
+    prevIsMyTurnRef.current = isMyTurn;
+
+    if (isMyTurn && !wasMyTurn) {
+      if (typeof navigator !== 'undefined' && typeof navigator.vibrate === 'function') {
+        try {
+          navigator.vibrate([140, 60, 200]);
+        } catch {
+          // Ignore unsupported vibration contexts
+        }
+      }
+      if (soundEnabled) {
+        playTurnChime();
+      }
+      setJustBecameMyTurn(true);
+      const t = window.setTimeout(() => setJustBecameMyTurn(false), 1800);
+      return () => window.clearTimeout(t);
+    }
+  }, [isMyTurn, soundEnabled]);
 
   useEffect(() => {
-    if (isMyTurn) {
+    if (isMyTurn && !room.isLuckyGenerating) {
       inputRef.current?.focus();
     }
-  }, [isMyTurn, room.words.length, storyStartsSentence]);
+  }, [isMyTurn, room.words.length, storyStartsSentence, room.isLuckyGenerating]);
 
   const handleWordChange = (val: string) => {
     if (/\s/.test(val)) {
-      setLocalHint('Just one word at a time—spaces are blocked!');
+      setLocalHint('One word or punctuation at a time—spaces are blocked!');
       setWord(val.replace(/\s+/g, ''));
       return;
     }
@@ -78,68 +168,9 @@ export function WritingScreen({
     setWord(val.slice(0, 40));
   };
 
-  // Toggle or replace leading close-previous punctuation (. ! ? ,)
-  const applyLeadingClose = (mark: string) => {
-    if (!isMyTurn || !hasPreviousWord) return;
-    setWord((prev) => {
-      const match = prev.match(/^([.,!?;:]*)(.*)$/);
-      const existingClose = match ? match[1] : '';
-      const rest = match ? match[2] : prev;
-      if (existingClose === mark) {
-        return rest;
-      }
-      return `${mark}${rest}`.slice(0, 40);
-    });
-    inputRef.current?.focus();
-  };
-
-  // Toggle or replace leading opening punctuation (" ( — ...)
-  const applyLeadingOpen = (mark: string) => {
-    if (!isMyTurn) return;
-    setWord((prev) => {
-      const closeMatch = hasPreviousWord ? prev.match(/^([.,!?;:]+)(.*)$/) : null;
-      const closePrefix =
-        closeMatch && !closeMatch[1].startsWith('..') ? closeMatch[1] : '';
-      const afterClose = closePrefix ? prev.slice(closePrefix.length) : prev;
-
-      if (afterClose.startsWith(mark)) {
-        return `${closePrefix}${afterClose.slice(mark.length)}`;
-      }
-      const strippedOpen = afterClose.replace(/^(?:\.\.\.|["'(—])/, '');
-      return `${closePrefix}${mark}${strippedOpen}`.slice(0, 40);
-    });
-    inputRef.current?.focus();
-  };
-
-  // Toggle or replace trailing punctuation (. ! ? , ... " ))
-  const applyTrailingPunctuation = (mark: string) => {
-    if (!isMyTurn) return;
-    setWord((prev) => {
-      if (!prev.trim()) return prev;
-      if (mark === '"' || mark === ')') {
-        return prev.endsWith(mark) ? prev.slice(0, -1) : `${prev}${mark}`.slice(0, 40);
-      }
-      const closingWrapMatch = prev.match(/(["')])$/);
-      const closingWrap = closingWrapMatch ? closingWrapMatch[1] : '';
-      const withoutWrap = closingWrap ? prev.slice(0, -closingWrap.length) : prev;
-      if (withoutWrap.endsWith(mark)) {
-        return `${withoutWrap.slice(0, -mark.length)}${closingWrap}`;
-      }
-      const stripped = withoutWrap.replace(/(?:\.\.\.|[.!?,]+)$/, '');
-      if (!stripped) return prev;
-      return `${stripped}${mark}${closingWrap}`.slice(0, 40);
-    });
-    inputRef.current?.focus();
-  };
-
   const applyQuickFreeWord = (freeWord: string) => {
-    if (!isMyTurn) return;
-    setWord((prev) => {
-      // Preserve any leading close-previous or opening punctuation already typed
-      const leadingMatch = prev.match(/^([.,!?;:]*(?:\.\.\.|["'(—])?)/);
-      const prefix = leadingMatch ? leadingMatch[1] : '';
-      return `${prefix}${freeWord}`.slice(0, 40);
-    });
+    if (!isMyTurn || room.isLuckyGenerating) return;
+    setWord(freeWord);
     setLocalHint(null);
     inputRef.current?.focus();
   };
@@ -148,11 +179,15 @@ export function WritingScreen({
     e.preventDefault();
     const cleaned = word.trim();
     if (!cleaned || /\s/.test(cleaned)) {
-      setLocalHint('Enter a single word (no spaces).');
+      setLocalHint('Enter a single word or punctuation mark (no spaces).');
       return;
     }
-    if (!parsedPreview || !parsedPreview.wordToken) {
-      setLocalHint('Add a word along with your punctuation.');
+    if (!evaluatedInput) {
+      setLocalHint('Enter a valid word or punctuation mark.');
+      return;
+    }
+    if (!evaluatedInput.validForBudget) {
+      setLocalHint(evaluatedInput.error ?? 'Exceeds remaining words for this turn.');
       return;
     }
     onSubmitWord(cleaned);
@@ -162,44 +197,94 @@ export function WritingScreen({
 
   const ringPlayers = room.players.slice(0, 10);
 
-  // Format preview word capitalization if closing previous sentence
-  const previewWordDisplay = useMemo(() => {
-    if (!parsedPreview) return '';
-    const willStartSentence =
-      !hasPreviousWord ||
-      /[.!?]["'”’)\]]*$/.test(`${prevWordText}${parsedPreview.attachToPrevious}`);
-    if (!willStartSentence) return parsedPreview.wordToken;
-    return parsedPreview.wordToken.replace(
-      /^([^A-Za-z]*)([a-z])/,
-      (_m, pre: string, ch: string) => `${pre}${ch.toUpperCase()}`,
-    );
-  }, [parsedPreview, hasPreviousWord, prevWordText]);
-
   return (
     <main className="writing-layout">
+      {/* BIG & OBVIOUS ON-DECK ALERT BANNER */}
+      {isOnDeck && (
+        <div className="on-deck-alert-banner" role="status" aria-live="assertive" id="on-deck-banner">
+          <div className="on-deck-icon">
+            <Zap size={28} strokeWidth={2.75} />
+          </div>
+          <div className="on-deck-copy">
+            <strong>YOU ARE ON DECK — GET READY!</strong>
+            <span>
+              You go right after <strong>{activePlayer?.name ?? 'the current player'}</strong>!
+              Start thinking of your word now!
+            </span>
+          </div>
+          <span className="on-deck-pill">UP NEXT</span>
+        </div>
+      )}
+
+      {/* BIG YOUR-TURN ALERT BANNER */}
+      {isMyTurn && (
+        <div
+          className={`your-turn-banner ${justBecameMyTurn ? 'turn-flash' : ''}`}
+          role="status"
+          aria-live="assertive"
+          id="your-turn-banner"
+        >
+          <div className="your-turn-banner-left">
+            <span style={{ fontSize: '1.6rem' }}>{me?.avatar ?? '🍿'}</span>
+            <div>
+              <strong>IT’S YOUR TURN!</strong>
+              <span>
+                {room.mainWordUsedThisTurn
+                  ? freeWordsRemaining > 0
+                    ? `Main word added! Add up to ${freeWordsRemaining} more free ${
+                        freeWordsRemaining === 1 ? 'word' : 'words'
+                      }/punctuation or click End Turn.`
+                    : 'Turn complete!'
+                  : `Add 1 main word + up to ${freeWordsRemaining} free ${
+                      freeWordsRemaining === 1 ? 'word' : 'words'
+                    }/punctuation (in any order).`}
+              </span>
+            </div>
+          </div>
+
+          <div className={`timer-badge ${timerUrgent ? 'timer-urgent' : ''}`} id="turn-timer-badge">
+            <Clock size={18} strokeWidth={2.6} />
+            <span>{room.isLuckyGenerating ? 'AI...' : `${remainingSeconds}s`}</span>
+          </div>
+        </div>
+      )}
+
       <section className="card circle-stage-card" aria-label="Popcorn story stage">
         <div className="circle-header-bar">
           <div className={`turn-callout ${isMyTurn ? 'your-turn' : ''}`}>
             <span style={{ fontSize: '1.25rem' }}>{activePlayer?.avatar ?? '🍿'}</span>
             <span>
-              {isMyTurn
-                ? room.freeWordsUsedThisTurn > 0
-                  ? `Your turn continues! (${room.freeWordsUsedThisTurn}/${room.maxFreeWordsPerTurn} free words used — add your main word)`
-                  : 'Your turn! Pop 1 word (or start with 1–2 free words)'
-                : room.freeWordsUsedThisTurn > 0
-                  ? `${activePlayer?.name ?? 'Player'} is mid-turn (${room.freeWordsUsedThisTurn}/${room.maxFreeWordsPerTurn} free words)...`
-                  : `Waiting for ${activePlayer?.name ?? 'next player'}...`}
+              {room.isLuckyGenerating
+                ? `🍀 Feeling Lucky for ${activePlayer?.name ?? 'player'}...`
+                : isMyTurn
+                  ? 'Your turn!'
+                  : `${activePlayer?.name ?? 'Next player'} is up...`}
             </span>
           </div>
 
           <div className="story-stats">
+            {!isMyTurn && (
+              <span className={`stat-pill ${timerUrgent ? 'stat-pill-urgent' : ''}`}>
+                ⏱ {room.isLuckyGenerating ? 'AI...' : `${remainingSeconds}s`}
+              </span>
+            )}
             <span className="stat-pill">
-              {room.words.length} {room.words.length === 1 ? 'word' : 'words'}
+              {room.words.length} {room.words.length === 1 ? 'entry' : 'entries'}
             </span>
             <span className="stat-pill">
               {sentenceCount} {sentenceCount === 1 ? 'sentence' : 'sentences'}
             </span>
           </div>
+        </div>
+
+        {/* 20-second visual countdown bar */}
+        <div className="turn-timer-track" aria-hidden="true">
+          <div
+            className={`turn-timer-fill ${timerUrgent ? 'urgent' : ''} ${
+              room.isLuckyGenerating ? 'paused' : ''
+            }`}
+            style={{ width: `${timerPercent}%` }}
+          />
         </div>
 
         <div className="table-arena">
@@ -225,16 +310,18 @@ export function WritingScreen({
                 const x = 105 + Math.cos(angle) * radius;
                 const y = 105 + Math.sin(angle) * radius;
                 const isActive = p.id === room.currentTurnPlayerId;
+                const seatIsOnDeck = p.id === room.onDeckPlayerId;
 
                 return (
                   <div
                     key={p.id}
                     className={`circle-seat ${isActive ? 'active' : ''} ${
-                      !p.connected ? 'disconnected' : ''
-                    }`}
+                      seatIsOnDeck ? 'on-deck' : ''
+                    } ${!p.connected ? 'disconnected' : ''}`}
                     style={{ left: `${x}px`, top: `${y}px` }}
-                    title={`${p.name}${isActive ? ' (Current Turn)' : ''}`}
+                    title={`${p.name}${isActive ? ' (Current Turn)' : seatIsOnDeck ? ' (On Deck)' : ''}`}
                   >
+                    {seatIsOnDeck && <span className="seat-on-deck-tag">NEXT</span>}
                     <div className="circle-seat-avatar" style={{ backgroundColor: p.color }}>
                       {p.avatar}
                     </div>
@@ -259,6 +346,7 @@ export function WritingScreen({
                     <span style={{ flex: 1, overflow: 'hidden', textOverflow: 'ellipsis' }}>
                       {p.name}
                     </span>
+                    {p.id === room.onDeckPlayerId && <span className="mini-next-tag">NEXT</span>}
                     {p.isHost && <Crown size={13} />}
                   </div>
                 ))}
@@ -274,10 +362,10 @@ export function WritingScreen({
                 <h2 style={{ fontSize: '1.45rem', color: 'var(--ink-primary)' }}>
                   The page is blank!
                 </h2>
-                <p style={{ margin: 0, maxWidth: '42ch', fontWeight: 600 }}>
+                <p style={{ margin: 0, maxWidth: '44ch', fontWeight: 600 }}>
                   {isMyTurn
-                    ? 'Kick off the story! You can drop up to 2 free words (articles, prepositions, or conjunctions like "In", "the") before your main word.'
-                    : `${activePlayer?.name ?? 'The first player'} is picking the opening word...`}
+                    ? 'Kick off the story! Each turn lets you add 1 main word plus up to 2 free words or punctuation (before or after), or hit I’m Feeling Lucky!'
+                    : `${activePlayer?.name ?? 'The first player'} is kicking off the story...`}
                 </p>
               </div>
             ) : (
@@ -285,9 +373,19 @@ export function WritingScreen({
                 {room.words.map((entry) => (
                   <span
                     key={entry.id}
-                    className={`story-word-chip ${entry.isFreeWord ? 'is-free-word' : ''}`}
+                    className={`story-word-chip ${
+                      entry.kind !== 'main' ? 'is-free-word' : ''
+                    } ${entry.attach === 'prev' ? 'attach-prev' : ''} ${
+                      entry.attach === 'next' ? 'attach-next' : ''
+                    }`}
                     style={{ '--word-color': entry.playerColor } as React.CSSProperties}
-                    title={`Added by ${entry.playerName}${entry.isFreeWord ? ' (free word)' : ''}`}
+                    title={`Added by ${entry.playerName}${
+                      entry.kind === 'punctuation'
+                        ? ' (punctuation · free)'
+                        : entry.kind === 'free'
+                          ? ' (free word)'
+                          : ''
+                    }${entry.isLucky ? ' · 🍀 I’m Feeling Lucky' : ''}`}
                   >
                     {entry.word}
                   </span>
@@ -295,11 +393,13 @@ export function WritingScreen({
                 <span className="story-cursor-slot">
                   <span>{activePlayer?.avatar ?? '🍿'}</span>
                   <span>
-                    {isMyTurn
-                      ? room.freeWordsUsedThisTurn > 0
-                        ? 'next word...'
-                        : 'your word...'
-                      : `${activePlayer?.name}...`}
+                    {room.isLuckyGenerating
+                      ? 'feeling lucky...'
+                      : isMyTurn
+                        ? room.mainWordUsedThisTurn
+                          ? 'free word or End Turn...'
+                          : 'your word...'
+                        : `${activePlayer?.name}...`}
                   </span>
                 </span>
               </div>
@@ -318,13 +418,13 @@ export function WritingScreen({
               }}
             >
               <span>
-                Tip: Add punctuation before or after your word—leading . ! ? , closes the previous
-                word!
+                Free words = articles, prepositions, conjunctions, pronouns, be/do verbs, &amp;
+                punctuation (. ! ? , &quot;).
               </span>
               {!canRemix && (
                 <span>
                   {room.minWordsToRemix - room.words.length} more{' '}
-                  {room.minWordsToRemix - room.words.length === 1 ? 'word' : 'words'} to unlock
+                  {room.minWordsToRemix - room.words.length === 1 ? 'entry' : 'entries'} to unlock
                   Remix
                 </span>
               )}
@@ -333,48 +433,56 @@ export function WritingScreen({
         </div>
       </section>
 
-      {/* Word Entry & Remix Controls Dock */}
+      {/* Word Entry, End Turn, Feeling Lucky & Remix Controls Dock */}
       <section
         className={`input-dock ${isMyTurn ? 'active-turn' : ''}`}
         aria-label="Word input and remix controls"
       >
         <form onSubmit={handleSubmit} style={{ display: 'flex', flexDirection: 'column', gap: 11 }}>
-          {/* Live Turn & Word Classification Bar */}
+          {/* Turn Budget & Live Preview Row */}
           {isMyTurn && (
             <div className="word-status-row">
-              {parsedPreview ? (
+              <div className="budget-pills-group">
+                <span
+                  className={`word-status-pill ${
+                    room.mainWordUsedThisTurn ? 'pill-done' : 'pill-main'
+                  }`}
+                >
+                  {room.mainWordUsedThisTurn ? '✅ Main word: 1/1' : '🎯 Main word: 0/1'}
+                </span>
+                <span
+                  className={`word-status-pill ${
+                    freeWordsRemaining > 0 ? 'pill-free' : 'pill-neutral'
+                  }`}
+                >
+                  ✨ Free / punct: {room.freeWordsUsedThisTurn}/{room.maxFreeWordsPerTurn}
+                </span>
+              </div>
+
+              {evaluatedInput && (
                 <span
                   id="word-type-badge"
                   className={`word-status-pill ${
-                    parsedPreview.continuesTurn ? 'pill-free' : 'pill-main'
+                    !evaluatedInput.validForBudget
+                      ? 'pill-error'
+                      : evaluatedInput.wouldAutoEndTurn
+                        ? 'pill-main'
+                        : evaluatedInput.mainCount > 0
+                          ? 'pill-main'
+                          : 'pill-free'
                   }`}
                 >
-                  {parsedPreview.continuesTurn
-                    ? `✨ Free word (${room.freeWordsUsedThisTurn + 1}/${room.maxFreeWordsPerTurn}) — your turn continues!`
-                    : parsedPreview.isFreeWord && parsedPreview.endsSentence
-                      ? '🎯 Sentence ender — finishes your turn'
-                      : parsedPreview.isFreeWord && freeWordsRemaining === 0
-                        ? '🎯 Final word (2/2 free words used) — finishes your turn'
-                        : '🎯 Main word — finishes your turn'}
-                </span>
-              ) : (
-                <span className="word-status-pill pill-neutral">
-                  {freeWordsRemaining > 0
-                    ? `✨ Up to ${freeWordsRemaining} free ${
-                        freeWordsRemaining === 1 ? 'word' : 'words'
-                      } left before your main word`
-                    : '🎯 2/2 free words used — next word finishes your turn'}
-                </span>
-              )}
-
-              {parsedPreview?.attachToPrevious && hasPreviousWord && (
-                <span className="smart-punct-preview" id="smart-punct-preview">
-                  Preview:{' '}
-                  <strong>
-                    …{prevWordText}
-                    {parsedPreview.attachToPrevious}
-                  </strong>{' '}
-                  → <strong>{previewWordDisplay}</strong>
+                  {!evaluatedInput.validForBudget
+                    ? evaluatedInput.error
+                    : evaluatedInput.tokens.length > 1
+                      ? `Splits into ${evaluatedInput.tokens.map((t) => `"${t.text}"`).join(' + ')}${
+                          evaluatedInput.wouldAutoEndTurn ? ' · ends turn' : ''
+                        }`
+                      : evaluatedInput.tokens[0].kind === 'punctuation'
+                        ? `Punctuation (free word)${evaluatedInput.wouldAutoEndTurn ? ' · ends turn' : ''}`
+                        : evaluatedInput.tokens[0].kind === 'free'
+                          ? `Free word${evaluatedInput.wouldAutoEndTurn ? ' · ends turn' : ''}`
+                          : `Main word${evaluatedInput.wouldAutoEndTurn ? ' · ends turn' : ' · can still add free words or End Turn'}`}
                 </span>
               )}
             </div>
@@ -389,90 +497,84 @@ export function WritingScreen({
                 type="text"
                 className="text-input"
                 placeholder={
-                  isMyTurn
-                    ? freeWordsRemaining > 0
-                      ? 'Type 1 word (e.g. the, was, in, .Suddenly, "flamingo!)'
-                      : 'Type your main word to finish your turn...'
-                    : `Hang on—${activePlayer?.name ?? 'another player'} is typing...`
+                  room.isLuckyGenerating
+                    ? '🍀 Asking Gemini for a lucky turn...'
+                    : isMyTurn
+                      ? room.mainWordUsedThisTurn
+                        ? 'Add a free word / punctuation (e.g. ., was, the) or click End Turn'
+                        : 'Type 1 word or punctuation (e.g. ., Charlie, was, he)'
+                      : `Hang on—${activePlayer?.name ?? 'another player'} is typing...`
                 }
                 value={word}
                 onChange={(e) => handleWordChange(e.target.value)}
-                disabled={!isMyTurn}
+                disabled={!isMyTurn || room.isLuckyGenerating}
                 autoComplete="off"
                 autoCapitalize={startsSentence ? 'sentences' : 'none'}
                 spellCheck
               />
             </div>
+
             <button
               id="btn-submit-word"
               type="submit"
               className={`btn btn-lg ${
-                parsedPreview?.continuesTurn ? 'btn-mint' : 'btn-primary'
+                evaluatedInput?.validForBudget && evaluatedInput.mainCount === 0
+                  ? 'btn-mint'
+                  : 'btn-primary'
               }`}
-              disabled={!isMyTurn || !parsedPreview?.wordToken}
+              disabled={
+                !isMyTurn ||
+                room.isLuckyGenerating ||
+                !evaluatedInput ||
+                !evaluatedInput.validForBudget
+              }
             >
-              <Send size={19} strokeWidth={2.5} />
-              {parsedPreview?.continuesTurn ? 'Add Free Word' : 'Pop Word'}
+              <Send size={18} strokeWidth={2.5} />
+              {evaluatedInput?.validForBudget && evaluatedInput.mainCount === 0
+                ? 'Add Free'
+                : 'Add Word'}
             </button>
-          </div>
 
-          {/* Before & After Punctuation Toolbar */}
-          <div className="punctuation-toolbar">
-            <div className="punct-group">
-              <span className="punct-group-label">Before word:</span>
-              {LEADING_CLOSE_PUNCTUATION.map((mark) => (
+            {isMyTurn && (
+              <>
                 <button
-                  key={`before-close-${mark}`}
+                  id="btn-end-turn"
                   type="button"
-                  className="punct-btn punct-btn-close"
-                  disabled={!isMyTurn || !hasPreviousWord}
-                  onClick={() => applyLeadingClose(mark)}
-                  title={`Attach "${mark}" to end of previous word`}
-                  aria-label={`Close previous word with ${mark}`}
+                  className="btn btn-mint btn-lg"
+                  disabled={!room.mainWordUsedThisTurn || room.isLuckyGenerating}
+                  onClick={onEndTurn}
+                  title={
+                    room.mainWordUsedThisTurn
+                      ? 'Finish your turn and pass to the next player'
+                      : 'Add your main word first to end your turn'
+                  }
                 >
-                  {mark}
+                  <CheckCircle2 size={18} strokeWidth={2.5} />
+                  End Turn
                 </button>
-              ))}
-              <span className="punct-divider" aria-hidden="true" />
-              {LEADING_OPEN_PUNCTUATION.map((mark) => (
-                <button
-                  key={`before-open-${mark}`}
-                  type="button"
-                  className="punct-btn"
-                  disabled={!isMyTurn}
-                  onClick={() => applyLeadingOpen(mark)}
-                  title={`Open your word with "${mark}"`}
-                  aria-label={`Add opening ${mark} before word`}
-                >
-                  {mark}
-                </button>
-              ))}
-            </div>
 
-            <div className="punct-group">
-              <span className="punct-group-label">After word:</span>
-              {TRAILING_PUNCTUATION.map((mark) => (
                 <button
-                  key={`after-${mark}`}
+                  id="btn-feeling-lucky"
                   type="button"
-                  className="punct-btn"
-                  disabled={!isMyTurn || word.trim().length === 0}
-                  onClick={() => applyTrailingPunctuation(mark)}
-                  title={`Add "${mark}" after your word`}
-                  aria-label={`Add ${mark} after word`}
+                  className="btn btn-sky btn-lg"
+                  disabled={room.isLuckyGenerating}
+                  onClick={onFeelingLucky}
+                  title="Let AI add a main word (+ optional free words/punctuation) and finish your turn!"
                 >
-                  {mark}
+                  <Dices size={18} strokeWidth={2.5} />
+                  {room.isLuckyGenerating ? 'Rolling...' : 'Feeling Lucky'}
                 </button>
-              ))}
-            </div>
+              </>
+            )}
           </div>
 
           {/* Optional Quick-Pick Free Words Tray */}
-          {isMyTurn && freeWordsRemaining > 0 && (
+          {isMyTurn && freeWordsRemaining > 0 && !room.isLuckyGenerating && (
             <div className="free-word-tray">
               <div className="free-word-tray-header">
                 <span className="punct-group-label">
-                  Quick free words (articles, prepositions, conjunctions, be/do verbs):
+                  Quick free words (articles, prepositions, conjunctions, pronouns, be/do verbs —
+                  plus type . ! ? , &quot; directly):
                 </span>
                 <button
                   type="button"
@@ -539,18 +641,19 @@ export function WritingScreen({
                 id="btn-undo-word"
                 type="button"
                 className="btn btn-sm"
-                disabled={room.words.length === 0}
+                disabled={room.words.length === 0 || room.isLuckyGenerating}
                 onClick={onUndoWord}
-                title="Remove the last word submitted"
+                title="Remove the last entry submitted"
               >
                 <RotateCcw size={15} />
-                Undo Word
+                Undo
               </button>
               {connectedPlayers.length > 1 && (
                 <button
                   id="btn-skip-turn"
                   type="button"
                   className="btn btn-sm"
+                  disabled={room.isLuckyGenerating}
                   onClick={onSkipTurn}
                   title="Skip current player's turn"
                 >
