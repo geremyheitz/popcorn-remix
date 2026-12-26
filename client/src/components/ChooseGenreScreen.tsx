@@ -1,6 +1,6 @@
 import { useState, type FormEvent } from 'react';
 import { Crown, Dices, Sparkles, Wand2 } from 'lucide-react';
-import { formatTokenList } from '../../../shared/freeWords.js';
+import { formatTokenList } from '../../../shared/tokens.js';
 import { GENRES } from '../../../shared/genres.js';
 import type { ChooseGenrePayload, RoomState } from '../../../shared/types.js';
 

@@ -1,5 +1,5 @@
-import type { PunctuationAttach, TokenKind } from './freeWords.js';
 import type { Genre } from './genres.js';
+import type { PunctuationAttach, TokenKind } from './tokens.js';
 
 export type RoomPhase = 'lobby' | 'writing' | 'choose-genre' | 'spinning' | 'remixing' | 'reveal';
 
@@ -22,7 +22,6 @@ export interface WordEntry {
   playerAvatar: string;
   kind: TokenKind;
   attach?: PunctuationAttach;
-  isFreeWord?: boolean;
   isLucky?: boolean;
   turnBatchId?: string;
   createdAt: number;
@@ -56,9 +55,7 @@ export interface RoomState {
   players: Player[];
   currentTurnPlayerId: string | null;
   onDeckPlayerId: string | null;
-  mainWordUsedThisTurn: boolean;
-  freeWordsUsedThisTurn: number;
-  maxFreeWordsPerTurn: number;
+  maxTokensPerTurn: number;
   turnDurationMs: number;
   turnEndsAt: number | null;
   isLuckyGenerating: boolean;

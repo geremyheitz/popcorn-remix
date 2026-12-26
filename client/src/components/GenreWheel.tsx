@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useState } from 'react';
-import { formatTokenList } from '../../../shared/freeWords.js';
+import { formatTokenList } from '../../../shared/tokens.js';
 import { GENRES, type Genre } from '../../../shared/genres.js';
 import type { SpinState, WordEntry } from '../../../shared/types.js';
 

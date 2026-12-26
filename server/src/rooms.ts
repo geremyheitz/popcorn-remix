@@ -1,13 +1,12 @@
 import crypto from 'node:crypto';
-import {
-  MAX_FREE_WORDS_PER_TURN,
-  countOpenDoubleQuotes,
-  evaluateTurnInput,
-  formatTokenList,
-  splitSingleEntryTokens,
-  storyEndsSentence,
-} from '../../shared/freeWords.js';
 import { GENRES, PLAYER_AVATARS, PLAYER_COLORS, type Genre } from '../../shared/genres.js';
+import {
+  MAX_TOKENS_PER_TURN,
+  countOpenDoubleQuotes,
+  formatTokenList,
+  parseTurnInput,
+  storyEndsSentence,
+} from '../../shared/tokens.js';
 import type {
   CreateRoomPayload,
   JoinRoomPayload,
@@ -24,7 +23,7 @@ const ROOM_CODE_ALPHABET = 'ABCDEFGHJKMNPQRSTUVWXYZ';
 const MIN_WORDS_TO_REMIX = 4;
 const DISCONNECT_GRACE_MS = 45_000;
 const SPIN_DURATION_MS = 4_400;
-export const TURN_DURATION_MS = 20_000;
+export const TURN_DURATION_MS = 30_000;
 
 interface InternalPlayer extends Player {
   socketId: string | null;
@@ -37,8 +36,6 @@ export interface InternalRoom {
   roundNumber: number;
   players: InternalPlayer[];
   currentTurnPlayerId: string | null;
-  mainWordUsedThisTurn: boolean;
-  freeWordsUsedThisTurn: number;
   currentTurnBatchId: string;
   turnEndsAt: number | null;
   turnTimer?: NodeJS.Timeout;
@@ -72,7 +69,6 @@ function sanitizeName(raw: string): string {
 }
 
 function formatWordTokenCase(token: string, startsSentence: boolean): string {
-  // Always capitalize standalone pronoun "I" and its contractions (I'm, I've, I'll, I'd)
   if (/^i(?:['’](?:m|ve|ll|d))?$/i.test(token)) {
     return `I${token.slice(1)}`;
   }
@@ -139,9 +135,7 @@ export class RoomManager {
       players: room.players.map(({ socketId: _s, disconnectTimer: _t, ...pub }) => pub),
       currentTurnPlayerId: room.currentTurnPlayerId,
       onDeckPlayerId: onDeckPlayerId !== room.currentTurnPlayerId ? onDeckPlayerId : null,
-      mainWordUsedThisTurn: room.mainWordUsedThisTurn,
-      freeWordsUsedThisTurn: room.freeWordsUsedThisTurn,
-      maxFreeWordsPerTurn: MAX_FREE_WORDS_PER_TURN,
+      maxTokensPerTurn: MAX_TOKENS_PER_TURN,
       turnDurationMs: TURN_DURATION_MS,
       turnEndsAt: room.turnEndsAt,
       isLuckyGenerating: room.isLuckyGenerating,
@@ -211,8 +205,6 @@ export class RoomManager {
       roundNumber: 1,
       players: [host],
       currentTurnPlayerId: host.id,
-      mainWordUsedThisTurn: false,
-      freeWordsUsedThisTurn: 0,
       currentTurnBatchId: crypto.randomUUID(),
       turnEndsAt: null,
       isLuckyGenerating: false,
@@ -235,7 +227,9 @@ export class RoomManager {
   joinRoom(
     socketId: string,
     payload: JoinRoomPayload,
-  ): { ok: true; room: InternalRoom; playerId: string; assignedAvatar: string; assignedColor: string } | { ok: false; error: string } {
+  ):
+    | { ok: true; room: InternalRoom; playerId: string; assignedAvatar: string; assignedColor: string }
+    | { ok: false; error: string } {
     const code = payload.code.trim().toUpperCase();
     const room = this.rooms.get(code);
     if (!room) {
@@ -261,7 +255,6 @@ export class RoomManager {
       existingPlayer.socketId = socketId;
       existingPlayer.connected = true;
       if (payload.name?.trim()) existingPlayer.name = sanitizeName(payload.name);
-      // Keep unique avatar/color on reconnect
       if (payload.avatar?.trim()) {
         existingPlayer.avatar = this.pickUniqueAvatar(room, payload.avatar, existingPlayer.id);
       }
@@ -423,8 +416,6 @@ export class RoomManager {
   }
 
   private advanceTurn(room: InternalRoom): void {
-    room.mainWordUsedThisTurn = false;
-    room.freeWordsUsedThisTurn = 0;
     room.currentTurnBatchId = crypto.randomUUID();
     room.currentTurnPlayerId = this.getNextConnectedPlayerId(room, room.currentTurnPlayerId);
     room.updatedAt = Date.now();
@@ -447,8 +438,6 @@ export class RoomManager {
     room.spin = null;
     room.currentRemix = null;
     room.currentTurnPlayerId = connected[0].id;
-    room.mainWordUsedThisTurn = false;
-    room.freeWordsUsedThisTurn = 0;
     room.currentTurnBatchId = crypto.randomUUID();
     room.isLuckyGenerating = false;
     room.updatedAt = Date.now();
@@ -457,8 +446,8 @@ export class RoomManager {
 
   submitWord(
     socketId: string,
-    rawWord: string,
-  ): { ok: true; room: InternalRoom; entries: WordEntry[]; turnEnded: boolean } | { ok: false; error: string } {
+    rawText: string,
+  ): { ok: true; room: InternalRoom; entries: WordEntry[] } | { ok: false; error: string } {
     const ctx = this.getSocketContext(socketId);
     if (!ctx) return { ok: false, error: 'Not in a room.' };
 
@@ -473,36 +462,24 @@ export class RoomManager {
       return { ok: false, error: 'Hang on—I’m Feeling Lucky is generating your turn!' };
     }
 
-    const trimmed = rawWord.trim();
-    if (!trimmed) {
-      return { ok: false, error: 'Type a word or punctuation before submitting.' };
-    }
-    if (/\s/.test(trimmed)) {
-      return { ok: false, error: 'One word (or punctuation) at a time—no spaces allowed.' };
-    }
-    if (trimmed.length > 40) {
-      return { ok: false, error: 'Keep your entry under 40 characters.' };
+    const trimmed = rawText.trim();
+    if (trimmed.length > 80) {
+      return { ok: false, error: 'Keep your turn under 80 characters.' };
     }
 
-    const evaluated = evaluateTurnInput(
+    const parsed = parseTurnInput(
       trimmed,
       room.words.length > 0,
       countOpenDoubleQuotes(room.words),
-      {
-        mainWordUsed: room.mainWordUsedThisTurn,
-        freeWordsUsed: room.freeWordsUsedThisTurn,
-      },
     );
-
-    if (!evaluated) {
-      return { ok: false, error: 'Enter a valid word or punctuation mark.' };
-    }
-    if (!evaluated.validForBudget) {
-      return { ok: false, error: evaluated.error ?? 'That exceeds your remaining words for this turn.' };
+    if (!parsed.isValid) {
+      return { ok: false, error: parsed.error ?? 'Enter 1–3 words (or click Pass).' };
     }
 
+    const batchId = room.currentTurnBatchId;
     const addedEntries: WordEntry[] = [];
-    for (const tok of evaluated.tokens) {
+
+    for (const tok of parsed.tokens) {
       const startsSentence = storyEndsSentence(room.words);
       const formattedText =
         tok.kind === 'punctuation'
@@ -518,28 +495,18 @@ export class RoomManager {
         playerAvatar: player.avatar,
         kind: tok.kind,
         attach: tok.attach,
-        isFreeWord: tok.kind !== 'main',
-        turnBatchId: room.currentTurnBatchId,
+        turnBatchId: batchId,
         createdAt: Date.now(),
       };
       room.words.push(entry);
       addedEntries.push(entry);
     }
 
-    if (evaluated.mainCount > 0) room.mainWordUsedThisTurn = true;
-    room.freeWordsUsedThisTurn += evaluated.freeCount;
-
-    const turnEnded = evaluated.wouldAutoEndTurn;
-    if (turnEnded) {
-      this.advanceTurn(room);
-    } else {
-      room.updatedAt = Date.now();
-    }
-
-    return { ok: true, room, entries: addedEntries, turnEnded };
+    this.advanceTurn(room);
+    return { ok: true, room, entries: addedEntries };
   }
 
-  endTurn(socketId: string): { ok: true; room: InternalRoom } | { ok: false; error: string } {
+  passTurn(socketId: string): { ok: true; room: InternalRoom } | { ok: false; error: string } {
     const ctx = this.getSocketContext(socketId);
     if (!ctx) return { ok: false, error: 'Not in a room.' };
 
@@ -547,9 +514,6 @@ export class RoomManager {
     if (room.phase !== 'writing') return { ok: false, error: 'Not in writing phase.' };
     if (room.currentTurnPlayerId !== player.id) {
       return { ok: false, error: 'It is not your turn.' };
-    }
-    if (!room.mainWordUsedThisTurn) {
-      return { ok: false, error: 'Add your main word before ending your turn!' };
     }
     if (room.isLuckyGenerating) {
       return { ok: false, error: 'Wait for I’m Feeling Lucky to finish.' };
@@ -564,50 +528,37 @@ export class RoomManager {
     player: InternalPlayer,
     rawTokens: string[],
   ): WordEntry[] {
+    const parsed = parseTurnInput(
+      rawTokens.join(' '),
+      room.words.length > 0,
+      countOpenDoubleQuotes(room.words),
+    );
+    const chosen = parsed.tokens.slice(0, MAX_TOKENS_PER_TURN);
+    const batchId = room.currentTurnBatchId;
     const added: WordEntry[] = [];
-    let mainLeft = room.mainWordUsedThisTurn ? 0 : 1;
-    let freeLeft = Math.max(0, MAX_FREE_WORDS_PER_TURN - room.freeWordsUsedThisTurn);
 
-    for (const raw of rawTokens) {
-      const split = splitSingleEntryTokens(
-        raw,
-        room.words.length > 0,
-        countOpenDoubleQuotes(room.words),
-      );
-      if (!split) continue;
+    for (const tok of chosen) {
+      const startsSentence = storyEndsSentence(room.words);
+      const formattedText =
+        tok.kind === 'punctuation'
+          ? tok.text
+          : formatWordTokenCase(tok.text, startsSentence);
 
-      for (const tok of split) {
-        if (tok.kind === 'main') {
-          if (mainLeft <= 0) continue;
-          mainLeft -= 1;
-        } else {
-          if (freeLeft <= 0) continue;
-          freeLeft -= 1;
-        }
-
-        const startsSentence = storyEndsSentence(room.words);
-        const formattedText =
-          tok.kind === 'punctuation'
-            ? tok.text
-            : formatWordTokenCase(tok.text, startsSentence);
-
-        const entry: WordEntry = {
-          id: crypto.randomUUID(),
-          word: formattedText,
-          playerId: player.id,
-          playerName: player.name,
-          playerColor: player.color,
-          playerAvatar: player.avatar,
-          kind: tok.kind,
-          attach: tok.attach,
-          isFreeWord: tok.kind !== 'main',
-          isLucky: true,
-          turnBatchId: room.currentTurnBatchId,
-          createdAt: Date.now(),
-        };
-        room.words.push(entry);
-        added.push(entry);
-      }
+      const entry: WordEntry = {
+        id: crypto.randomUUID(),
+        word: formattedText,
+        playerId: player.id,
+        playerName: player.name,
+        playerColor: player.color,
+        playerAvatar: player.avatar,
+        kind: tok.kind,
+        attach: tok.attach,
+        isLucky: true,
+        turnBatchId: batchId,
+        createdAt: Date.now(),
+      };
+      room.words.push(entry);
+      added.push(entry);
     }
 
     this.advanceTurn(room);
@@ -628,38 +579,28 @@ export class RoomManager {
   undoLastWord(socketId: string): { ok: true; room: InternalRoom } | { ok: false; error: string } {
     const ctx = this.getSocketContext(socketId);
     if (!ctx) return { ok: false, error: 'Not in a room.' };
-    if (!ctx.player.isHost) return { ok: false, error: 'Only the host can undo a word.' };
+    if (!ctx.player.isHost) return { ok: false, error: 'Only the host can undo a turn.' };
     if (ctx.room.phase !== 'writing') return { ok: false, error: 'Not in writing phase.' };
     if (ctx.room.words.length === 0) return { ok: false, error: 'No words to undo yet.' };
 
-    const removed = ctx.room.words.pop()!;
-    const stillConnected = ctx.room.players.some(
-      (p) => p.id === removed.playerId && p.connected,
-    );
-
-    if (stillConnected) {
-      ctx.room.currentTurnPlayerId = removed.playerId;
-      const batchId = removed.turnBatchId ?? crypto.randomUUID();
-      ctx.room.currentTurnBatchId = batchId;
-
-      let mainUsed = false;
-      let freeCount = 0;
-      for (let i = ctx.room.words.length - 1; i >= 0; i--) {
-        const w = ctx.room.words[i];
-        if (w.playerId === removed.playerId && w.turnBatchId === batchId) {
-          if (w.kind === 'main') mainUsed = true;
-          else freeCount += 1;
-        } else {
-          break;
-        }
+    const last = ctx.room.words.pop()!;
+    const batchId = last.turnBatchId;
+    if (batchId) {
+      while (
+        ctx.room.words.length > 0 &&
+        ctx.room.words[ctx.room.words.length - 1].turnBatchId === batchId
+      ) {
+        ctx.room.words.pop();
       }
-      ctx.room.mainWordUsedThisTurn = mainUsed;
-      ctx.room.freeWordsUsedThisTurn = Math.min(freeCount, MAX_FREE_WORDS_PER_TURN);
-    } else {
-      ctx.room.mainWordUsedThisTurn = false;
-      ctx.room.freeWordsUsedThisTurn = 0;
-      ctx.room.currentTurnBatchId = crypto.randomUUID();
     }
+
+    const stillConnected = ctx.room.players.some(
+      (p) => p.id === last.playerId && p.connected,
+    );
+    if (stillConnected) {
+      ctx.room.currentTurnPlayerId = last.playerId;
+    }
+    ctx.room.currentTurnBatchId = crypto.randomUUID();
 
     if (ctx.room.words.length < MIN_WORDS_TO_REMIX) {
       ctx.room.remixVotePlayerIds.clear();
@@ -797,8 +738,6 @@ export class RoomManager {
     room.spin = null;
     room.currentRemix = null;
     room.currentTurnPlayerId = connected[(room.roundNumber - 1) % connected.length].id;
-    room.mainWordUsedThisTurn = false;
-    room.freeWordsUsedThisTurn = 0;
     room.currentTurnBatchId = crypto.randomUUID();
     room.isLuckyGenerating = false;
     room.updatedAt = Date.now();
@@ -841,8 +780,6 @@ export class RoomManager {
     const activeTurnStillConnected = connected.some((p) => p.id === room.currentTurnPlayerId);
     if (!activeTurnStillConnected) {
       room.currentTurnPlayerId = this.getNextConnectedPlayerId(room, room.currentTurnPlayerId);
-      room.mainWordUsedThisTurn = false;
-      room.freeWordsUsedThisTurn = 0;
       room.currentTurnBatchId = crypto.randomUUID();
     }
   }

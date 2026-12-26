@@ -392,7 +392,7 @@ export default function App() {
           soundEnabled={soundEnabled}
           actionError={actionError}
           onSubmitWord={(word) => emitGameAction('game:submitWord', { word })}
-          onEndTurn={() => emitGameAction('game:endTurn')}
+          onPassTurn={() => emitGameAction('game:passTurn')}
           onFeelingLucky={() => emitGameAction('game:feelingLucky')}
           onToggleRemixVote={() => emitGameAction('game:toggleRemixVote')}
           onTriggerRemix={() => emitGameAction('game:triggerRemix')}

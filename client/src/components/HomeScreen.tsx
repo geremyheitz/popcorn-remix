@@ -56,9 +56,9 @@ export function HomeScreen({
         </div>
 
         <p className="hero-subtitle">
-          Go around the circle adding <strong>one word at a time</strong> to cook up a wildly
-          unpredictable story—then spin the genre wheel and watch AI transform your chaos into a
-          full short story.
+          Go around the circle adding <strong>up to 3 words at a time</strong> to cook up a wildly
+          unpredictable story—then pick or spin a genre and watch AI expand your chaos into a full
+          short story.
         </p>
 
         <div className="how-to-play" aria-label="How to play">
@@ -72,10 +72,10 @@ export function HomeScreen({
           <div className="step-row">
             <span className="step-num step-num-2">2</span>
             <div>
-              <strong>Pop Words on a 20s Clock</strong>
+              <strong>Add 0–3 Words on a 30s Clock</strong>
               <p>
-                Add 1 main word plus up to 2 free words or punctuation (before or after)—or hit{' '}
-                <em>Feeling Lucky</em> for an AI surprise!
+                Type up to 3 words (punctuation counts as a word!) in one shot, hit <em>Pass</em>,
+                or tap <em>Feeling Lucky</em> for an AI surprise.
               </p>
             </div>
           </div>

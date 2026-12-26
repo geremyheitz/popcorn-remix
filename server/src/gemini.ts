@@ -1,9 +1,5 @@
 import { GoogleGenAI } from '@google/genai';
-import {
-  isStandalonePunctuation,
-  isWordFree,
-  splitSingleEntryTokens,
-} from '../../shared/freeWords.js';
+import { MAX_TOKENS_PER_TURN, parseTurnInput } from '../../shared/tokens.js';
 import type { Genre } from '../../shared/genres.js';
 
 export interface StreamCallbacks {
@@ -444,91 +440,43 @@ export async function streamRemixStory(
   };
 }
 
-function buildFallbackLuckyTokens(
-  storySoFar: string,
-  remainingMain: number,
-  remainingFree: number,
-): string[] {
+function buildFallbackLuckyTokens(storySoFar: string): string[] {
   const trimmed = storySoFar.trim();
   const pick = <T,>(arr: readonly T[]): T => arr[Math.floor(Math.random() * arr.length)];
 
-  if (remainingMain <= 0) {
-    if (remainingFree <= 0) return [];
-    return [pick(['and', 'in', 'with', 'then', '.', '!']).replace('then', 'while')];
-  }
-
   if (!trimmed) {
     const openers: string[][] = [
-      ['Suddenly', 'a'],
-      ['Yesterday', 'the'],
-      ['Captain', 'was'],
-      ['The', 'raccoon'],
-      ['A', 'sparkling'],
-      ['Midnight', 'arrived'],
+      ['Suddenly', 'a', 'raccoon'],
+      ['Yesterday', 'Captain', 'Waffles'],
+      ['The', 'sleepy', 'flamingo'],
+      ['Midnight', 'arrived', '!'],
+      ['A', 'sparkling', 'taco'],
+      ['Nobody', 'expected', 'penguins'],
     ];
-    const chosen = pick(openers);
-    return filterTokensToBudget(chosen, remainingMain, remainingFree);
+    return pick(openers);
   }
 
   const continuations: string[][] = [
-    ['the', 'flamingo'],
-    ['juggled', 'a'],
-    ['exploded', '!'],
-    ['whispered', 'to'],
-    ['in', 'pancakes'],
-    ['sprinted', 'over'],
-    ['a', 'accordion'],
-    ['discovered', 'the'],
-    ['.', 'Suddenly'],
-    ['wobbled', 'into'],
-    ['tacos', '!'],
-    ['vanished', 'with'],
+    ['juggled', 'three', 'pancakes'],
+    ['exploded', '!', 'Suddenly'],
+    ['whispered', 'to', 'the'],
+    ['.', 'Then', 'everything'],
+    ['sprinted', 'over', 'tacos'],
+    ['discovered', 'a', 'portal'],
+    ['wobbled', 'dramatically', '!'],
+    ['vanished', 'into', 'glitter'],
+    ['screamed', ',', '"Wait'],
+    ['stole', 'the', 'accordion'],
   ];
-
-  const chosen = pick(continuations);
-  return filterTokensToBudget(chosen, remainingMain, remainingFree);
-}
-
-function filterTokensToBudget(
-  rawTokens: string[],
-  remainingMain: number,
-  remainingFree: number,
-): string[] {
-  const accepted: string[] = [];
-  let mainLeft = remainingMain;
-  let freeLeft = remainingFree;
-
-  for (const raw of rawTokens) {
-    const piece = raw.trim();
-    if (!piece || /\s/.test(piece)) continue;
-    const split = splitSingleEntryTokens(piece, true, false);
-    if (!split) continue;
-    for (const tok of split) {
-      if (tok.kind === 'main') {
-        if (mainLeft > 0) {
-          accepted.push(tok.text);
-          mainLeft -= 1;
-        }
-      } else if (freeLeft > 0) {
-        accepted.push(tok.text);
-        freeLeft -= 1;
-      }
-    }
-  }
-  return accepted;
+  return pick(continuations);
 }
 
 /**
- * Generates an "I'm Feeling Lucky" turn entry (1 main word + optional free words/punctuation)
- * obeying the caller's remaining turn budget.
+ * Generates an "I'm Feeling Lucky" turn entry of 1 to 3 tokens (words and optional punctuation).
  */
-export async function generateLuckyTurn(
-  storySoFar: string,
-  remainingMain: number,
-  remainingFree: number,
-): Promise<string[]> {
+export async function generateLuckyTurn(storySoFar: string): Promise<string[]> {
   if (!isGeminiConfigured()) {
-    return buildFallbackLuckyTokens(storySoFar, remainingMain, remainingFree);
+    return buildFallbackLuckyTokens(storySoFar);
   }
 
   const apiKey = process.env.GEMINI_API_KEY!.trim();
@@ -536,20 +484,18 @@ export async function generateLuckyTurn(
   const ai = new GoogleGenAI({ apiKey });
 
   const prompt = [
-    `You are playing a lively party game called "Popcorn Remix" where players build a silly, fun story one turn at a time.`,
+    `You are playing a lively party game called "Popcorn Remix" where players take turns adding 1 to ${MAX_TOKENS_PER_TURN} words to a story.`,
     storySoFar.trim().length > 0
       ? `Story so far:\n"""\n${storySoFar.trim()}\n"""`
       : `The story has not started yet—you are giving the very first opening turn!`,
     ``,
-    `Generate the next player's turn as a JSON array of 1 to ${remainingMain + remainingFree} short string tokens.`,
-    `Strict turn budget:`,
-    remainingMain > 0
-      ? `- Include EXACTLY 1 vivid, creative MAIN word (a noun, action verb, adjective, or adverb — NOT an article, preposition, conjunction, pronoun, or form of "be"/"do").`
-      : `- Do NOT include any main words (0 main words left).`,
-    `- Include 0 to ${remainingFree} FREE tokens (articles like a/the, prepositions like in/to/with, conjunctions like and/but, pronouns like he/she/they/it, forms of be/do like is/was/did, OR standalone punctuation like ".", "!", "?", ",").`,
-    `- Free tokens may go BEFORE or AFTER the main word (for example: ["the", "flamingo", "!"], [".", "Suddenly", "she"], ["juggled", "a"], or ["raccoon"]).`,
-    `- Make it grammatical, witty, and fun to continue from!`,
-    `- Return ONLY a valid JSON array of strings, with NO markdown fences and NO extra explanation.`,
+    `Generate the next player's turn as a JSON array of 1 to ${MAX_TOKENS_PER_TURN} string tokens.`,
+    `Rules:`,
+    `- Each word AND each standalone punctuation mark (".", "!", "?", ",") counts as 1 token, for a maximum of ${MAX_TOKENS_PER_TURN} tokens total.`,
+    `- Contractions like "don't" count as 1 word.`,
+    `- Examples of great 1–3 token turns: ["the", "flamingo", "!"], [".", "Suddenly", "she"], ["juggled", "three", "tacos"], ["exploded", "!"], ["whispered", "loudly"].`,
+    `- Make it grammatical, witty, and fun for the next player to build on!`,
+    `- Return ONLY a valid JSON array of 1 to ${MAX_TOKENS_PER_TURN} strings, with NO markdown fences and NO extra explanation.`,
   ].join('\n');
 
   const maxAttempts = 3;
@@ -560,7 +506,7 @@ export async function generateLuckyTurn(
         contents: prompt,
         config: {
           temperature: 1.15,
-          maxOutputTokens: 120,
+          maxOutputTokens: 100,
         },
       });
 
@@ -571,14 +517,12 @@ export async function generateLuckyTurn(
         throw new SyntaxError('Expected JSON array of tokens');
       }
       const strings = parsed.filter((x): x is string => typeof x === 'string' && x.trim().length > 0);
-      const valid = filterTokensToBudget(strings, remainingMain, remainingFree);
-
-      // Ensure we got at least 1 main word if remainingMain > 0
-      const hasMain = valid.some((t) => !isStandalonePunctuation(t) && !isWordFree(t));
-      if (valid.length > 0 && (remainingMain === 0 || hasMain)) {
-        return valid;
+      const checked = parseTurnInput(strings.join(' '), storySoFar.trim().length > 0, false);
+      const sliced = checked.tokens.slice(0, MAX_TOKENS_PER_TURN).map((t) => t.text);
+      if (sliced.length > 0) {
+        return sliced;
       }
-      throw new Error('Model response did not include a valid main word');
+      throw new Error('Model returned no usable tokens');
     } catch (err) {
       const msg = err instanceof Error ? err.message : String(err);
       if (attempt < maxAttempts && isJsonError(err)) {
@@ -586,10 +530,10 @@ export async function generateLuckyTurn(
         await delay(250 * attempt);
         continue;
       }
-      console.warn(`[gemini-lucky] Falling back to built-in lucky word (${msg})`);
+      console.warn(`[gemini-lucky] Falling back to built-in lucky turn (${msg})`);
       break;
     }
   }
 
-  return buildFallbackLuckyTokens(storySoFar, remainingMain, remainingFree);
+  return buildFallbackLuckyTokens(storySoFar);
 }

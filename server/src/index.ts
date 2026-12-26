@@ -7,7 +7,6 @@ import cors from 'cors';
 import dotenv from 'dotenv';
 import express from 'express';
 import { Server } from 'socket.io';
-import { MAX_FREE_WORDS_PER_TURN } from '../../shared/freeWords.js';
 import { GENRES, REACTION_EMOJIS, type Genre } from '../../shared/genres.js';
 import type {
   ChooseGenrePayload,
@@ -246,8 +245,8 @@ io.on('connection', (socket) => {
     },
   );
 
-  socket.on('game:endTurn', (cb?: (res: RoomActionResponse) => void) => {
-    const res = rooms.endTurn(socket.id);
+  socket.on('game:passTurn', (cb?: (res: RoomActionResponse) => void) => {
+    const res = rooms.passTurn(socket.id);
     if (!res.ok) {
       cb?.({ ok: false, error: res.error });
       return;
@@ -273,15 +272,13 @@ io.on('connection', (socket) => {
       return;
     }
     if (room.isLuckyGenerating) {
-      cb?.({ ok: false, error: 'Already generating your lucky entry...' });
+      cb?.({ ok: false, error: 'Already generating your lucky turn...' });
       return;
     }
 
     const turnBatchAtStart = room.currentTurnBatchId;
-    const remainingMain = room.mainWordUsedThisTurn ? 0 : 1;
-    const remainingFree = Math.max(0, MAX_FREE_WORDS_PER_TURN - room.freeWordsUsedThisTurn);
 
-    // Pause the 20s timer while Gemini generates the lucky turn
+    // Pause the 30s timer while Gemini generates the lucky turn
     room.isLuckyGenerating = true;
     rooms.clearTurnTimer(room);
     broadcastRoom(room);
@@ -289,9 +286,8 @@ io.on('connection', (socket) => {
 
     try {
       const storySoFar = formatPopcornStory(room.words);
-      const tokens = await generateLuckyTurn(storySoFar, remainingMain, remainingFree);
+      const tokens = await generateLuckyTurn(storySoFar);
 
-      // Verify room & turn haven't changed while awaiting AI
       if (
         room.phase !== 'writing' ||
         room.currentTurnPlayerId !== player.id ||

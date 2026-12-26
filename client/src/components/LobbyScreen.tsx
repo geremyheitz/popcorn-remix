@@ -166,7 +166,7 @@ export function LobbyScreen({
               Players in the Circle
             </h2>
             <p style={{ margin: '4px 0 0', color: 'var(--ink-secondary)', fontSize: '0.9rem', fontWeight: 600 }}>
-              Turns go clockwise in the order players join (20s per word).
+              Turns go clockwise in the order players join (30s per turn).
             </p>
           </div>
           <span className="stat-pill">
