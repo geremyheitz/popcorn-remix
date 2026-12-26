@@ -1,7 +1,7 @@
 import { useState } from 'react';
-import { Check, Copy, Dices, PlusCircle, Sparkles } from 'lucide-react';
+import { Check, Copy, Dices, Download, Film, PlusCircle, Sparkles } from 'lucide-react';
 import { REACTION_EMOJIS } from '../../../shared/genres.js';
-import type { RemixStory, RoomState } from '../../../shared/types.js';
+import type { GradeLevel, RemixStory, RoomState } from '../../../shared/types.js';
 
 interface RemixScreenProps {
   room: RoomState;
@@ -10,6 +10,12 @@ interface RemixScreenProps {
   onReRemix: () => void;
   onNewRound: () => void;
   onSendReaction: (emoji: string) => void;
+}
+
+function gradeBadgeLabel(gradeLevel: GradeLevel): string {
+  if (gradeLevel === 'elementary') return 'Elementary';
+  if (gradeLevel === 'teen') return 'Teen';
+  return 'Adult';
 }
 
 export function RemixScreen({
@@ -32,11 +38,11 @@ export function RemixScreen({
 
   const handleCopyStory = async () => {
     const text = [
-      `${remix.genre.emoji} ${remix.title} (${remix.genre.name} Remix)`,
+      `${remix.genre.emoji} ${remix.title} (${remix.genre.name} · ${gradeBadgeLabel(remix.gradeLevel)})`,
       '',
       remix.body,
       '',
-      `— Remixed from our 1-word popcorn story: "${remix.promptText}"`,
+      `— Remixed from our popcorn story: "${remix.promptText}"`,
     ].join('\n');
     try {
       await navigator.clipboard.writeText(text);
@@ -45,6 +51,20 @@ export function RemixScreen({
     } catch {
       // Ignore clipboard failure in restricted contexts
     }
+  };
+
+  const handleDownloadPoster = () => {
+    if (!remix.posterUrl) return;
+    const ext = remix.posterUrl.startsWith('data:image/svg+xml') ? 'svg' : 'png';
+    const slug = (remix.title || 'popcorn-remix')
+      .toLowerCase()
+      .replace(/[^a-z0-9]+/g, '-')
+      .replace(/^-|-$/g, '')
+      .slice(0, 40);
+    const link = document.createElement('a');
+    link.href = remix.posterUrl;
+    link.download = `${slug || 'popcorn-remix'}-poster.${ext}`;
+    link.click();
   };
 
   return (
@@ -62,7 +82,7 @@ export function RemixScreen({
             <div>
               <div>{remix.genre.name} Remix</div>
               <div style={{ fontSize: '0.8rem', fontWeight: 600, opacity: 0.9 }}>
-                {remix.genre.tagline}
+                {remix.genre.tagline} · {gradeBadgeLabel(remix.gradeLevel)}
               </div>
             </div>
           </div>
@@ -73,9 +93,7 @@ export function RemixScreen({
               Writing live...
             </span>
           ) : (
-            <span className="streaming-badge">
-              Round {remix.roundNumber} Complete
-            </span>
+            <span className="streaming-badge">Round {remix.roundNumber} Complete</span>
           )}
         </header>
 
@@ -170,7 +188,54 @@ export function RemixScreen({
         </footer>
       </article>
 
-      <aside className="prompt-sidebar" aria-label="Original 1-word popcorn prompt">
+      <aside className="prompt-sidebar" aria-label="Movie poster and original popcorn prompt">
+        {/* Theatrical 2:3 Movie Poster Card */}
+        <section className="card poster-card" aria-label="Story movie poster">
+          <div className="poster-card-head">
+            <div style={{ display: 'flex', alignItems: 'center', gap: 7 }}>
+              <Film size={18} />
+              <h2 style={{ fontSize: '1.15rem' }}>Movie Poster</h2>
+            </div>
+            {remix.posterStatus === 'ready' && remix.posterUrl && (
+              <button
+                id="btn-download-poster"
+                type="button"
+                className="btn btn-sm"
+                onClick={handleDownloadPoster}
+              >
+                <Download size={14} />
+                Save
+              </button>
+            )}
+          </div>
+
+          {remix.posterStatus === 'ready' && remix.posterUrl ? (
+            <div className="poster-frame">
+              <img
+                src={remix.posterUrl}
+                alt={`Movie poster for ${remix.title}`}
+                className="poster-image"
+              />
+            </div>
+          ) : remix.posterStatus === 'error' ? (
+            <div className="poster-placeholder">
+              <span style={{ fontSize: '2rem' }}>🎬</span>
+              <strong>Poster unavailable</strong>
+              <span>Could not generate poster for this round.</span>
+            </div>
+          ) : (
+            <div className="poster-placeholder poster-loading">
+              <span style={{ fontSize: '2.2rem' }}>🎬</span>
+              <strong>{remix.isStreaming ? 'Poster up next...' : 'Designing your Movie Poster...'}</strong>
+              <span>Illustrating {remix.genre.name} cover art</span>
+            </div>
+          )}
+
+          {remix.posterNote && (
+            <p className="poster-note">{remix.posterNote}</p>
+          )}
+        </section>
+
         <section className="card card-warm">
           <h2 style={{ fontSize: '1.25rem', marginBottom: 6 }}>Original Popcorn Prompt</h2>
           <p
@@ -181,7 +246,7 @@ export function RemixScreen({
               color: 'var(--ink-secondary)',
             }}
           >
-            Built around the circle ({remix.words.length} entries):
+            Built around the circle ({remix.words.length} words):
           </p>
 
           <div className="prompt-words-compact">

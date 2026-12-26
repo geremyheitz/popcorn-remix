@@ -1,6 +1,7 @@
 import { GoogleGenAI } from '@google/genai';
-import { MAX_TOKENS_PER_TURN, parseTurnInput } from '../../shared/tokens.js';
 import type { Genre } from '../../shared/genres.js';
+import { MAX_TOKENS_PER_TURN, parseTurnInput } from '../../shared/tokens.js';
+import type { GradeLevel } from '../../shared/types.js';
 
 export interface StreamCallbacks {
   onReset: () => void;
@@ -15,12 +16,31 @@ export interface StreamResult {
   error?: string;
 }
 
+export interface MoviePosterInput {
+  title: string;
+  body: string;
+  promptText: string;
+  genre: Genre;
+  gradeLevel: GradeLevel;
+  authorNames: string[];
+}
+
+export interface MoviePosterResult {
+  posterUrl: string;
+  posterKind: 'raster' | 'vector';
+  posterNote?: string;
+}
+
 export function isGeminiConfigured(): boolean {
   return Boolean(process.env.GEMINI_API_KEY && process.env.GEMINI_API_KEY.trim().length > 0);
 }
 
 function getModelName(): string {
   return process.env.GEMINI_MODEL?.trim() || 'models/gemini-3.5-flash-lite';
+}
+
+function getImageModelName(): string {
+  return process.env.GEMINI_IMAGE_MODEL?.trim() || 'models/gemini-3.1-flash-image';
 }
 
 function isJsonError(err: unknown): boolean {
@@ -31,6 +51,18 @@ function isJsonError(err: unknown): boolean {
 
 function delay(ms: number): Promise<void> {
   return new Promise((resolve) => setTimeout(resolve, ms));
+}
+
+function getGradeLevelGuidance(gradeLevel: GradeLevel): string {
+  switch (gradeLevel) {
+    case 'elementary':
+      return 'Target audience: Elementary School (ages 7–10, G-rated). Use clear, playful, kid-friendly vocabulary, joyful imagination, and wholesome silly humor. Keep everything gentle, upbeat, and completely family-safe.';
+    case 'teen':
+      return 'Target audience: Teen / Young Adult (ages 13–17, PG/PG-13). Use lively YA storytelling, snappy dialogue, clever humor, and exciting momentum.';
+    case 'adult':
+    default:
+      return 'Target audience: Adult. Use sharp, witty, vivid literary/cinematic prose with rich vocabulary, clever subtext, and mature party-game humor (keep it entertaining and non-graphic).';
+  }
 }
 
 function normalizePromptSentence(text: string): string {
@@ -284,6 +316,7 @@ async function dripStreamStory(
 export async function streamRemixStory(
   promptText: string,
   genre: Genre,
+  gradeLevel: GradeLevel,
   callbacks: StreamCallbacks,
   shouldAbort: () => boolean,
 ): Promise<StreamResult> {
@@ -297,13 +330,14 @@ export async function streamRemixStory(
 
   const prompt = [
     `You are the master storyteller for a lively party game called "Popcorn Remix".`,
-    `A group of friends built this short popcorn story together one word at a time:`,
+    `A group of friends built this short popcorn story together:`,
     `"""`,
     promptText,
     `"""`,
     ``,
     `Your job: DIRECTLY EXPAND their exact story into a vivid, entertaining short story written in the genre: **${genre.name}** (${genre.tagline}).`,
     `Style direction: ${genre.stylePrompt}`,
+    `Reading & content level: ${getGradeLevelGuidance(gradeLevel)}`,
     ``,
     `CRITICAL STORYTELLING RULES:`,
     `1. First line MUST be exactly: TITLE: <a clever, punchy title grounded in the players' story and this genre>`,
@@ -311,7 +345,7 @@ export async function streamRemixStory(
     `3. EXPAND THE PLAYERS' ACTUAL STORY DIRECTLY: Keep the players' exact characters, objects, actions, and plot events as the real, literal center of the story. Flesh out the setting, sensory details, character motivations, dialogue, comedic or dramatic escalation, and a satisfying climax and ending that naturally grows out of what they wrote.`,
     `4. DO NOT use a framing story or meta-device! NEVER say "someone heard a rumor that...", "a detective read a journal entry...", "a signal was intercepted...", "word spread through town...", or put the players' prompt inside quotation marks as a story-within-a-story. Jump straight into narrating THEIR events as actually happening.`,
     `5. Embrace every goofy, surreal, or chaotic word the players added—commit to their exact plot wholeheartedly in the voice of ${genre.name}.`,
-    `6. Keep the tone fun, lively, and party-friendly (PG-13), with a memorable final line.`,
+    `6. Match the requested reading & content level (${gradeLevel}) closely, and finish with a memorable final line.`,
     `7. Do not include markdown headings, bullet lists, or commentary outside the TITLE line and story paragraphs.`,
   ].join('\n');
 
@@ -437,6 +471,312 @@ export async function streamRemixStory(
   return {
     ...fallback,
     error: `Live Gemini call failed (${lastErrorMessage}); showed built-in Demo Storyteller instead.`,
+  };
+}
+
+function escapeXml(str: string): string {
+  return str
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&apos;');
+}
+
+function wrapPosterText(text: string, maxCharsPerLine: number, maxLines: number): string[] {
+  const words = text.trim().split(/\s+/).filter(Boolean);
+  const lines: string[] = [];
+  let current = '';
+
+  for (const w of words) {
+    const candidate = current ? `${current} ${w}` : w;
+    if (candidate.length <= maxCharsPerLine || !current) {
+      current = candidate;
+    } else {
+      lines.push(current);
+      current = w;
+      if (lines.length === maxLines - 1) break;
+    }
+  }
+  if (current) lines.push(current);
+  if (lines.length > maxLines) lines.length = maxLines;
+  return lines;
+}
+
+function sanitizeSceneSvg(rawSvg: string): string | null {
+  const cleaned = rawSvg
+    .replace(/```(?:svg|xml|html)?\s*/gi, '')
+    .replace(/\s*```/g, '')
+    .trim();
+
+  // Reject dangerous tags or event handlers / external links
+  if (
+    /<(script|style|foreignobject|iframe|object|embed|image|use|a)\b/i.test(cleaned) ||
+    /\bon[a-z]+\s*=/i.test(cleaned) ||
+    /javascript:|https?:|data:/i.test(cleaned)
+  ) {
+    return null;
+  }
+
+  // Extract inner content if wrapped in <svg ...>...</svg>
+  const svgInnerMatch = cleaned.match(/<svg[^>]*>([\s\S]*)<\/svg>/i);
+  const inner = (svgInnerMatch ? svgInnerMatch[1] : cleaned).trim();
+
+  // Must contain at least two vector drawing shapes
+  const shapeMatches = inner.match(/<(path|circle|ellipse|rect|polygon|polyline|line)\b/gi);
+  if (!shapeMatches || shapeMatches.length < 2 || inner.length > 14_000) {
+    return null;
+  }
+  return inner;
+}
+
+function buildFallbackSceneArtwork(genre: Genre): string {
+  // Dramatic stylized theatrical sunburst & silhouette artwork as guaranteed fallback
+  return `
+    <defs>
+      <radialGradient id="fbGlow" cx="50%" cy="46%" r="55%">
+        <stop offset="0%" stop-color="#FFD23F" stop-opacity="0.95"/>
+        <stop offset="55%" stop-color="${genre.color}" stop-opacity="0.85"/>
+        <stop offset="100%" stop-color="#141320" stop-opacity="1"/>
+      </radialGradient>
+    </defs>
+    <rect width="380" height="280" fill="url(#fbGlow)"/>
+    <g opacity="0.22" fill="#FFFDF7">
+      <polygon points="190,140 0,0 70,0"/>
+      <polygon points="190,140 150,0 230,0"/>
+      <polygon points="190,140 310,0 380,0"/>
+      <polygon points="190,140 380,90 380,170"/>
+      <polygon points="190,140 380,250 310,280"/>
+      <polygon points="190,140 230,280 150,280"/>
+      <polygon points="190,140 70,280 0,250"/>
+      <polygon points="190,140 0,170 0,90"/>
+    </g>
+    <circle cx="190" cy="138" r="72" fill="#FFFDF7" fill-opacity="0.16" stroke="#FFD23F" stroke-width="3"/>
+    <circle cx="190" cy="138" r="54" fill="#1C1B29" stroke="#FFFDF7" stroke-width="2.5"/>
+    <path d="M40 250 Q190 198 340 250 L380 280 L0 280 Z" fill="#141320" opacity="0.85"/>
+    <circle cx="62" cy="48" r="4" fill="#FFFDF7" opacity="0.85"/>
+    <circle cx="322" cy="56" r="5" fill="#FFD23F" opacity="0.9"/>
+    <circle cx="96" cy="84" r="2.5" fill="#FFFDF7" opacity="0.7"/>
+    <circle cx="294" cy="96" r="3" fill="#FFFDF7" opacity="0.7"/>
+  `;
+}
+
+function composeTheatricalPosterSvg(
+  input: MoviePosterInput,
+  tagline: string,
+  sceneInnerSvg: string,
+  showCenterEmoji: boolean,
+): string {
+  const titleLines = wrapPosterText(input.title.toUpperCase(), 17, 3);
+  const taglineLines = wrapPosterText(tagline, 38, 2);
+  const authors =
+    input.authorNames.length > 0
+      ? input.authorNames.slice(0, 6).join(' · ').toUpperCase()
+      : 'THE POPCORN CIRCLE';
+  const ratingLabel =
+    input.gradeLevel === 'elementary'
+      ? 'RATED G · ELEMENTARY'
+      : input.gradeLevel === 'teen'
+        ? 'RATED PG-13 · TEEN'
+        : 'ADULT FEATURE';
+
+  const titleFontSize = titleLines.some((l) => l.length > 14) ? 34 : 40;
+  const titleStartY = titleLines.length === 1 ? 470 : titleLines.length === 2 ? 454 : 438;
+  const titleLineHeight = titleFontSize + 6;
+  const taglineY = titleStartY + titleLines.length * titleLineHeight + 18;
+
+  const svg = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 480 720" width="480" height="720">
+  <defs>
+    <linearGradient id="posterBg" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0%" stop-color="#191826"/>
+      <stop offset="48%" stop-color="${escapeXml(input.genre.color)}"/>
+      <stop offset="100%" stop-color="#12111D"/>
+    </linearGradient>
+    <clipPath id="artFrameClip">
+      <rect x="50" y="96" width="380" height="280" rx="14"/>
+    </clipPath>
+  </defs>
+
+  <rect width="480" height="720" fill="url(#posterBg)"/>
+  <rect x="14" y="14" width="452" height="692" rx="18" fill="none" stroke="#FFD23F" stroke-width="3" opacity="0.9"/>
+  <rect x="22" y="22" width="436" height="676" rx="13" fill="none" stroke="#FFFDF7" stroke-width="1.2" opacity="0.35"/>
+
+  <!-- Top Marquee -->
+  <text x="240" y="54" text-anchor="middle" fill="#FFD23F" font-family="system-ui, -apple-system, sans-serif" font-size="12" font-weight="800" letter-spacing="3.5">POPCORN REMIX PICTURES PRESENTS</text>
+  <text x="240" y="76" text-anchor="middle" fill="#FFFDF7" font-family="system-ui, -apple-system, sans-serif" font-size="13" font-weight="700" letter-spacing="2" opacity="0.92">${escapeXml(input.genre.emoji)}  ${escapeXml(input.genre.name.toUpperCase())}</text>
+
+  <!-- Central Illustrated Scene Frame -->
+  <rect x="46" y="92" width="388" height="288" rx="17" fill="#12111D" stroke="#FFD23F" stroke-width="3"/>
+  <g clip-path="url(#artFrameClip)" transform="translate(50, 96)">
+    ${sceneInnerSvg}
+    ${
+      showCenterEmoji
+        ? `<text x="190" y="144" text-anchor="middle" dominant-baseline="central" font-size="56">${escapeXml(input.genre.emoji)}</text>`
+        : ''
+    }
+  </g>
+
+  <!-- Decorative Divider -->
+  <line x1="64" y1="402" x2="416" y2="402" stroke="#FFD23F" stroke-width="1.5" opacity="0.6"/>
+  <circle cx="240" cy="402" r="5" fill="#FFD23F"/>
+
+  <!-- Movie Title -->
+  ${titleLines
+    .map(
+      (line, idx) =>
+        `<text x="240" y="${titleStartY + idx * titleLineHeight}" text-anchor="middle" fill="#FFFDF7" font-family="Georgia, 'Times New Roman', serif" font-size="${titleFontSize}" font-weight="700" letter-spacing="0.5">${escapeXml(line)}</text>`,
+    )
+    .join('\n  ')}
+
+  <!-- Tagline -->
+  ${taglineLines
+    .map(
+      (line, idx) =>
+        `<text x="240" y="${taglineY + idx * 20}" text-anchor="middle" fill="#FFE69A" font-family="Georgia, serif" font-style="italic" font-size="15" font-weight="500">${escapeXml(line)}</text>`,
+    )
+    .join('\n  ')}
+
+  <!-- Rating Stamp & Billing Block -->
+  <rect x="138" y="612" width="204" height="28" rx="14" fill="#12111D" stroke="#FFD23F" stroke-width="1.8"/>
+  <text x="240" y="630" text-anchor="middle" fill="#FFD23F" font-family="system-ui, sans-serif" font-size="11.5" font-weight="800" letter-spacing="1.6">${escapeXml(ratingLabel)}</text>
+
+  <text x="240" y="662" text-anchor="middle" fill="#FFFDF7" opacity="0.72" font-family="system-ui, sans-serif" font-size="9.5" font-weight="700" letter-spacing="2">WRITTEN BY</text>
+  <text x="240" y="680" text-anchor="middle" fill="#FFFDF7" opacity="0.92" font-family="system-ui, sans-serif" font-size="11.5" font-weight="800" letter-spacing="1.4">${escapeXml(authors.slice(0, 48))}</text>
+</svg>`;
+
+  return `data:image/svg+xml;base64,${Buffer.from(svg, 'utf8').toString('base64')}`;
+}
+
+/**
+ * Generates a 2:3 Movie Poster for a finished story.
+ * 1. Tries Gemini raster image generation (`models/gemini-3.1-flash-image`) first.
+ * 2. If raster image quota isn't available on the key, uses `models/gemini-3.5-flash-lite`
+ *    to illustrate a bespoke vector scene + tagline inside a theatrical 2:3 poster frame.
+ * 3. Falls back cleanly to a genre-themed theatrical poster if offline / Demo Mode.
+ */
+export async function generateMoviePoster(input: MoviePosterInput): Promise<MoviePosterResult> {
+  if (!isGeminiConfigured()) {
+    return {
+      posterUrl: composeTheatricalPosterSvg(
+        input,
+        input.genre.tagline,
+        buildFallbackSceneArtwork(input.genre),
+        true,
+      ),
+      posterKind: 'vector',
+    };
+  }
+
+  const apiKey = process.env.GEMINI_API_KEY!.trim();
+  const ai = new GoogleGenAI({ apiKey });
+  let rasterQuotaNote: string | undefined;
+
+  // Step 1: Try live Gemini raster Movie Poster image generation
+  try {
+    const posterPrompt = [
+      `Design a vibrant, cinematic, illustrated theatrical movie poster (vertical 2:3 aspect ratio) for a ${input.genre.name} movie titled "${input.title}".`,
+      `Story summary: ${input.body.slice(0, 500)}`,
+      `Key plot elements from players: ${input.promptText}`,
+      `Audience rating: ${
+        input.gradeLevel === 'elementary'
+          ? 'G-rated colorful family animated film'
+          : input.gradeLevel === 'teen'
+            ? 'PG-13 adventurous blockbuster'
+            : 'stylish cinematic feature film'
+      }.`,
+      `Include the title "${input.title}" in bold, legible theatrical movie-poster typography and dynamic artwork depicting the story's exact characters and action.`,
+    ].join('\n');
+
+    const imgRes = await ai.models.generateContent({
+      model: getImageModelName(),
+      contents: posterPrompt,
+      config: {
+        responseModalities: ['IMAGE'],
+        imageConfig: { aspectRatio: '2:3' },
+      },
+    });
+
+    const parts = imgRes.candidates?.[0]?.content?.parts ?? [];
+    const imgPart = parts.find((p) => p.inlineData?.data);
+    if (imgPart?.inlineData?.data) {
+      const mimeType = imgPart.inlineData.mimeType || 'image/png';
+      return {
+        posterUrl: `data:${mimeType};base64,${imgPart.inlineData.data}`,
+        posterKind: 'raster',
+      };
+    }
+  } catch (err) {
+    const msg = err instanceof Error ? err.message : String(err);
+    console.warn('[poster] Raster image model unavailable, using AI illustrated poster:', msg.slice(0, 180));
+    if (/429|quota|RESOURCE_EXHAUSTED/i.test(msg)) {
+      rasterQuotaNote =
+        'AI-illustrated poster (enable image quota/billing in Google AI Studio for photorealistic Gemini posters).';
+    }
+  }
+
+  // Step 2: Use models/gemini-3.5-flash-lite to draw bespoke SVG scene artwork + movie tagline
+  try {
+    const vectorPrompt = [
+      `You are a retro theatrical movie-poster illustrator (like Saul Bass / Pixar concept posters).`,
+      `Create a vivid, recognizable flat-vector SVG scene illustration (for a 380x280 canvas) AND a punchy 1-sentence movie tagline for this ${input.genre.name} story:`,
+      `Title: "${input.title}"`,
+      `Story: ${input.body.slice(0, 600)}`,
+      ``,
+      `Return ONLY valid JSON with two keys:`,
+      `{`,
+      `  "tagline": "short dramatic or hilarious movie poster tagline (max 60 chars)",`,
+      `  "sceneSvg": "<rect width='380' height='280' fill='...'/>... (10 to 24 layered SVG shapes: rect, circle, ellipse, path, polygon, line with rich colors depicting the story's characters, objects, and setting inside x:0..380 y:0..280; NO text, NO script, NO external URLs)"`,
+      `}`,
+      `No markdown fences, JSON only.`,
+    ].join('\n');
+
+    for (let attempt = 1; attempt <= 2; attempt++) {
+      try {
+        const vecRes = await ai.models.generateContent({
+          model: getModelName(),
+          contents: vectorPrompt,
+          config: {
+            temperature: 0.9,
+            maxOutputTokens: 1400,
+          },
+        });
+        const raw = (vecRes.text ?? '').trim();
+        const cleaned = raw.replace(/^```(?:json)?\s*/i, '').replace(/\s*```$/i, '').trim();
+        const parsed = JSON.parse(cleaned) as { tagline?: string; sceneSvg?: string };
+        const safeScene = typeof parsed.sceneSvg === 'string' ? sanitizeSceneSvg(parsed.sceneSvg) : null;
+        const tagline =
+          typeof parsed.tagline === 'string' && parsed.tagline.trim().length > 0
+            ? parsed.tagline.trim().slice(0, 72)
+            : input.genre.tagline;
+
+        if (safeScene) {
+          return {
+            posterUrl: composeTheatricalPosterSvg(input, tagline, safeScene, false),
+            posterKind: 'vector',
+            posterNote: rasterQuotaNote,
+          };
+        }
+      } catch (e) {
+        if (attempt < 2 && isJsonError(e)) {
+          await delay(250);
+          continue;
+        }
+      }
+    }
+  } catch (err) {
+    console.warn('[poster] AI vector poster fallback triggered:', err instanceof Error ? err.message : err);
+  }
+
+  // Step 3: Guaranteed theatrical poster fallback
+  return {
+    posterUrl: composeTheatricalPosterSvg(
+      input,
+      input.genre.tagline,
+      buildFallbackSceneArtwork(input.genre),
+      true,
+    ),
+    posterKind: 'vector',
+    posterNote: rasterQuotaNote,
   };
 }
 

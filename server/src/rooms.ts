@@ -9,12 +9,15 @@ import {
 } from '../../shared/tokens.js';
 import type {
   CreateRoomPayload,
+  GradeLevel,
   JoinRoomPayload,
   Player,
   RemixStory,
   RoomPhase,
   RoomState,
   SpinState,
+  TurnTimerSeconds,
+  UpdateSettingsPayload,
   WordEntry,
 } from '../../shared/types.js';
 import { isGeminiConfigured } from './gemini.js';
@@ -23,7 +26,18 @@ const ROOM_CODE_ALPHABET = 'ABCDEFGHJKMNPQRSTUVWXYZ';
 const MIN_WORDS_TO_REMIX = 4;
 const DISCONNECT_GRACE_MS = 45_000;
 const SPIN_DURATION_MS = 4_400;
-export const TURN_DURATION_MS = 30_000;
+export const DEFAULT_TURN_TIMER_SECONDS: TurnTimerSeconds = 30;
+export const DEFAULT_GRADE_LEVEL: GradeLevel = 'adult';
+
+function sanitizeGradeLevel(raw: unknown): GradeLevel {
+  if (raw === 'elementary' || raw === 'teen' || raw === 'adult') return raw;
+  return DEFAULT_GRADE_LEVEL;
+}
+
+function sanitizeTurnTimerSeconds(raw: unknown): TurnTimerSeconds {
+  if (raw === 0 || raw === 30 || raw === 60) return raw;
+  return DEFAULT_TURN_TIMER_SECONDS;
+}
 
 interface InternalPlayer extends Player {
   socketId: string | null;
@@ -34,6 +48,8 @@ export interface InternalRoom {
   code: string;
   phase: RoomPhase;
   roundNumber: number;
+  gradeLevel: GradeLevel;
+  turnTimerSeconds: TurnTimerSeconds;
   players: InternalPlayer[];
   currentTurnPlayerId: string | null;
   currentTurnBatchId: string;
@@ -132,11 +148,13 @@ export class RoomManager {
       code: room.code,
       phase: room.phase,
       roundNumber: room.roundNumber,
+      gradeLevel: room.gradeLevel,
+      turnTimerSeconds: room.turnTimerSeconds,
       players: room.players.map(({ socketId: _s, disconnectTimer: _t, ...pub }) => pub),
       currentTurnPlayerId: room.currentTurnPlayerId,
       onDeckPlayerId: onDeckPlayerId !== room.currentTurnPlayerId ? onDeckPlayerId : null,
       maxTokensPerTurn: MAX_TOKENS_PER_TURN,
-      turnDurationMs: TURN_DURATION_MS,
+      turnDurationMs: room.turnTimerSeconds * 1000,
       turnEndsAt: room.turnEndsAt,
       isLuckyGenerating: room.isLuckyGenerating,
       words: room.words,
@@ -203,6 +221,8 @@ export class RoomManager {
       code,
       phase: 'lobby',
       roundNumber: 1,
+      gradeLevel: sanitizeGradeLevel(payload.gradeLevel),
+      turnTimerSeconds: sanitizeTurnTimerSeconds(payload.turnTimerSeconds),
       players: [host],
       currentTurnPlayerId: host.id,
       currentTurnBatchId: crypto.randomUUID(),
@@ -222,6 +242,31 @@ export class RoomManager {
     this.rooms.set(code, room);
     this.socketIndex.set(socketId, { code, playerId });
     return { room, playerId };
+  }
+
+  updateSettings(
+    socketId: string,
+    updates: UpdateSettingsPayload,
+  ): { ok: true; room: InternalRoom; timerChanged: boolean } | { ok: false; error: string } {
+    const ctx = this.getSocketContext(socketId);
+    if (!ctx) return { ok: false, error: 'Not in a room.' };
+    if (!ctx.player.isHost) return { ok: false, error: 'Only the host can change room settings.' };
+
+    const { room } = ctx;
+    let timerChanged = false;
+
+    if (updates.gradeLevel !== undefined) {
+      room.gradeLevel = sanitizeGradeLevel(updates.gradeLevel);
+    }
+    if (updates.turnTimerSeconds !== undefined) {
+      const nextTimer = sanitizeTurnTimerSeconds(updates.turnTimerSeconds);
+      if (nextTimer !== room.turnTimerSeconds) {
+        room.turnTimerSeconds = nextTimer;
+        timerChanged = true;
+      }
+    }
+    room.updatedAt = Date.now();
+    return { ok: true, room, timerChanged };
   }
 
   joinRoom(
@@ -402,17 +447,18 @@ export class RoomManager {
 
   resetTurnTimer(room: InternalRoom, onTimeout: (room: InternalRoom) => void): void {
     this.clearTurnTimer(room);
-    if (room.phase !== 'writing' || room.isLuckyGenerating) return;
+    if (room.phase !== 'writing' || room.isLuckyGenerating || room.turnTimerSeconds === 0) return;
     const connected = room.players.filter((p) => p.connected);
     if (connected.length === 0) return;
 
-    room.turnEndsAt = Date.now() + TURN_DURATION_MS;
+    const durationMs = room.turnTimerSeconds * 1000;
+    room.turnEndsAt = Date.now() + durationMs;
     room.turnTimer = setTimeout(() => {
-      if (room.phase !== 'writing' || room.isLuckyGenerating) return;
+      if (room.phase !== 'writing' || room.isLuckyGenerating || room.turnTimerSeconds === 0) return;
       this.advanceTurn(room);
       this.resetTurnTimer(room, onTimeout);
       onTimeout(room);
-    }, TURN_DURATION_MS);
+    }, durationMs);
   }
 
   private advanceTurn(room: InternalRoom): void {

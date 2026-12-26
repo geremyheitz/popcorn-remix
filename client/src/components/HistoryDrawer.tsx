@@ -38,7 +38,7 @@ export function HistoryDrawer({ stories, onClose }: HistoryDrawerProps) {
             <div style={{ textAlign: 'center', padding: '40px 16px', color: 'var(--ink-muted)' }}>
               <div style={{ fontSize: '2rem', marginBottom: 8 }}>📚</div>
               <p style={{ margin: 0, fontWeight: 700 }}>
-                Your remixed stories from this room will be saved here!
+                Your remixed stories &amp; movie posters from this room will be saved here!
               </p>
             </div>
           ) : (
@@ -59,6 +59,13 @@ export function HistoryDrawer({ stories, onClose }: HistoryDrawerProps) {
                   </span>
                 </div>
                 <div className="history-story-body">
+                  {story.posterUrl && (
+                    <img
+                      src={story.posterUrl}
+                      alt={`Movie poster for ${story.title}`}
+                      className="history-poster-thumb"
+                    />
+                  )}
                   <h4>{story.title}</h4>
                   <div className="history-prompt-quote">“{story.promptText}”</div>
                   {story.body

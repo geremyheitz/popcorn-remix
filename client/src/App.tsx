@@ -3,9 +3,12 @@ import { BookOpen, Check, Copy, LogOut, Volume2, VolumeX } from 'lucide-react';
 import { PLAYER_AVATARS, PLAYER_COLORS } from '../../shared/genres.js';
 import type {
   ChooseGenrePayload,
+  GradeLevel,
   ReactionEvent,
   RoomActionResponse,
   RoomState,
+  TurnTimerSeconds,
+  UpdateSettingsPayload,
 } from '../../shared/types.js';
 import { ChooseGenreScreen } from './components/ChooseGenreScreen.js';
 import { GenreWheel } from './components/GenreWheel.js';
@@ -184,6 +187,46 @@ export default function App() {
       });
     };
 
+    const handleRemixPoster = (payload: {
+      remixId: string;
+      posterStatus: 'generating' | 'ready' | 'error';
+      posterUrl?: string;
+      posterKind?: 'raster' | 'vector';
+      posterNote?: string;
+    }) => {
+      setRoom((prev) => {
+        if (!prev) return prev;
+        const updatedCurrent =
+          prev.currentRemix && prev.currentRemix.id === payload.remixId
+            ? {
+                ...prev.currentRemix,
+                posterStatus: payload.posterStatus,
+                posterUrl: payload.posterUrl ?? prev.currentRemix.posterUrl,
+                posterKind: payload.posterKind ?? prev.currentRemix.posterKind,
+                posterNote: payload.posterNote ?? prev.currentRemix.posterNote,
+              }
+            : prev.currentRemix;
+
+        const updatedHistory = prev.history.map((item) =>
+          item.id === payload.remixId
+            ? {
+                ...item,
+                posterStatus: payload.posterStatus,
+                posterUrl: payload.posterUrl ?? item.posterUrl,
+                posterKind: payload.posterKind ?? item.posterKind,
+                posterNote: payload.posterNote ?? item.posterNote,
+              }
+            : item,
+        );
+
+        return {
+          ...prev,
+          currentRemix: updatedCurrent,
+          history: updatedHistory,
+        };
+      });
+    };
+
     const handleReactionBurst = (event: ReactionEvent) => {
       setReactions((prev) => [...prev.slice(-18), event]);
       setTimeout(() => {
@@ -197,6 +240,7 @@ export default function App() {
     socket.on('remix:reset', handleRemixReset);
     socket.on('remix:title', handleRemixTitle);
     socket.on('remix:chunk', handleRemixChunk);
+    socket.on('remix:poster', handleRemixPoster);
     socket.on('reaction:burst', handleReactionBurst);
 
     if (socket.connected) {
@@ -210,16 +254,23 @@ export default function App() {
       socket.off('remix:reset', handleRemixReset);
       socket.off('remix:title', handleRemixTitle);
       socket.off('remix:chunk', handleRemixChunk);
+      socket.off('remix:poster', handleRemixPoster);
       socket.off('reaction:burst', handleReactionBurst);
     };
   }, []);
 
-  const handleCreateRoom = (name: string, avatar: string, color: string) => {
+  const handleCreateRoom = (
+    name: string,
+    avatar: string,
+    color: string,
+    gradeLevel: GradeLevel,
+    turnTimerSeconds: TurnTimerSeconds,
+  ) => {
     setHomeError(null);
     setIsSubmitting(true);
     socket.emit(
       'room:create',
-      { name, avatar, color, playerId: session.playerId },
+      { name, avatar, color, playerId: session.playerId, gradeLevel, turnTimerSeconds },
       (res: RoomActionResponse) => {
         setIsSubmitting(false);
         if (!res.ok || !res.room || !res.playerId) {
@@ -315,7 +366,7 @@ export default function App() {
               <span className="brand-mini-icon" aria-hidden="true">
                 🍿
               </span>
-              <span>Popcorn Remix</span>
+              <span className="brand-mini-title">Popcorn Remix</span>
             </div>
 
             <button
@@ -329,7 +380,7 @@ export default function App() {
               {copiedCode ? <Check size={15} /> : <Copy size={14} />}
             </button>
 
-            <span className="round-chip">Round {room.roundNumber}</span>
+            <span className="round-chip">R{room.roundNumber}</span>
           </div>
 
           <div className="room-header-right">
@@ -350,7 +401,7 @@ export default function App() {
               onClick={() => setHistoryOpen(true)}
             >
               <BookOpen size={15} />
-              Stories ({room.history.length})
+              <span className="hide-on-xs">Stories</span> ({room.history.length})
             </button>
             <button
               id="btn-leave-room"
@@ -359,7 +410,7 @@ export default function App() {
               onClick={handleLeaveRoom}
             >
               <LogOut size={15} />
-              Leave
+              <span className="hide-on-xs">Leave</span>
             </button>
           </div>
         </header>
@@ -384,6 +435,9 @@ export default function App() {
           actionError={actionError}
           onStartGame={() => emitGameAction('game:start')}
           onUpdateProfile={(updates) => emitGameAction('room:updateProfile', updates)}
+          onUpdateSettings={(updates: UpdateSettingsPayload) =>
+            emitGameAction('room:updateSettings', updates)
+          }
         />
       ) : room.phase === 'writing' ? (
         <WritingScreen
@@ -405,6 +459,9 @@ export default function App() {
           playerId={session.playerId}
           actionError={actionError}
           onChooseGenre={(payload: ChooseGenrePayload) => emitGameAction('game:chooseGenre', payload)}
+          onUpdateGradeLevel={(gradeLevel) =>
+            emitGameAction('room:updateSettings', { gradeLevel })
+          }
         />
       ) : room.phase === 'spinning' && room.spin ? (
         <GenreWheel key={room.spin.spinNonce} spin={room.spin} words={room.words} />

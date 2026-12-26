@@ -1,6 +1,7 @@
 import { useState, type FormEvent } from 'react';
 import { ArrowRight, Plus, Users } from 'lucide-react';
 import { PLAYER_AVATARS, PLAYER_COLORS } from '../../../shared/genres.js';
+import type { GradeLevel, TurnTimerSeconds } from '../../../shared/types.js';
 
 interface HomeScreenProps {
   initialRoomCode: string;
@@ -10,9 +11,27 @@ interface HomeScreenProps {
   isConnected: boolean;
   error: string | null;
   isSubmitting: boolean;
-  onCreateRoom: (name: string, avatar: string, color: string) => void;
+  onCreateRoom: (
+    name: string,
+    avatar: string,
+    color: string,
+    gradeLevel: GradeLevel,
+    turnTimerSeconds: TurnTimerSeconds,
+  ) => void;
   onJoinRoom: (code: string, name: string, avatar: string, color: string) => void;
 }
+
+const TIMER_OPTIONS: { value: TurnTimerSeconds; label: string }[] = [
+  { value: 30, label: '30 sec' },
+  { value: 60, label: '1 min' },
+  { value: 0, label: 'None' },
+];
+
+const GRADE_OPTIONS: { value: GradeLevel; label: string }[] = [
+  { value: 'elementary', label: 'Elementary' },
+  { value: 'teen', label: 'Teen' },
+  { value: 'adult', label: 'Adult' },
+];
 
 export function HomeScreen({
   initialRoomCode,
@@ -30,12 +49,14 @@ export function HomeScreen({
   const [roomCode, setRoomCode] = useState(initialRoomCode);
   const [avatar, setAvatar] = useState(initialAvatar);
   const [color, setColor] = useState(initialColor);
+  const [gradeLevel, setGradeLevel] = useState<GradeLevel>('adult');
+  const [turnTimerSeconds, setTurnTimerSeconds] = useState<TurnTimerSeconds>(30);
 
   const handleSubmit = (e: FormEvent) => {
     e.preventDefault();
     const trimmedName = name.trim() || 'Popcorn Fan';
     if (mode === 'create') {
-      onCreateRoom(trimmedName, avatar, color);
+      onCreateRoom(trimmedName, avatar, color, gradeLevel, turnTimerSeconds);
     } else {
       onJoinRoom(roomCode.trim().toUpperCase(), trimmedName, avatar, color);
     }
@@ -58,7 +79,7 @@ export function HomeScreen({
         <p className="hero-subtitle">
           Go around the circle adding <strong>up to 3 words at a time</strong> to cook up a wildly
           unpredictable story—then pick or spin a genre and watch AI expand your chaos into a full
-          short story.
+          short story with its own <strong>Movie Poster</strong>.
         </p>
 
         <div className="how-to-play" aria-label="How to play">
@@ -72,7 +93,7 @@ export function HomeScreen({
           <div className="step-row">
             <span className="step-num step-num-2">2</span>
             <div>
-              <strong>Add 0–3 Words on a 30s Clock</strong>
+              <strong>Add 0–3 Words Each Turn</strong>
               <p>
                 Type up to 3 words (punctuation counts as a word!) in one shot, hit <em>Pass</em>,
                 or tap <em>Feeling Lucky</em> for an AI surprise.
@@ -82,7 +103,7 @@ export function HomeScreen({
           <div className="step-row">
             <span className="step-num step-num-3">3</span>
             <div>
-              <strong>Pick or Spin the Genre</strong>
+              <strong>Pick or Spin &amp; See Your Movie Poster</strong>
               <p>
                 When the group votes to remix, the leader can spin the Genre Wheel, pick a genre, or
                 invent a custom one!
@@ -116,7 +137,7 @@ export function HomeScreen({
           </button>
         </div>
 
-        <form onSubmit={handleSubmit} className="auth-card" style={{ gap: 16 }}>
+        <form onSubmit={handleSubmit} className="auth-card" style={{ gap: 15 }}>
           <div className="profile-preview">
             <div className="avatar-badge" style={{ backgroundColor: color }}>
               {avatar}
@@ -169,6 +190,48 @@ export function HomeScreen({
             </div>
           )}
 
+          {mode === 'create' && (
+            <div className="host-settings-grid">
+              <div className="field-group">
+                <span className="field-label">Turn Timer</span>
+                <div className="segmented-pills" role="radiogroup" aria-label="Turn timer">
+                  {TIMER_OPTIONS.map((opt) => (
+                    <button
+                      key={opt.value}
+                      id={`home-timer-${opt.value}`}
+                      type="button"
+                      role="radio"
+                      aria-checked={turnTimerSeconds === opt.value}
+                      className={`seg-pill ${turnTimerSeconds === opt.value ? 'active' : ''}`}
+                      onClick={() => setTurnTimerSeconds(opt.value)}
+                    >
+                      {opt.label}
+                    </button>
+                  ))}
+                </div>
+              </div>
+
+              <div className="field-group">
+                <span className="field-label">Story Grade Level</span>
+                <div className="segmented-pills" role="radiogroup" aria-label="Story grade level">
+                  {GRADE_OPTIONS.map((opt) => (
+                    <button
+                      key={opt.value}
+                      id={`home-grade-${opt.value}`}
+                      type="button"
+                      role="radio"
+                      aria-checked={gradeLevel === opt.value}
+                      className={`seg-pill ${gradeLevel === opt.value ? 'active' : ''}`}
+                      onClick={() => setGradeLevel(opt.value)}
+                    >
+                      {opt.label}
+                    </button>
+                  ))}
+                </div>
+              </div>
+            </div>
+          )}
+
           <div className="field-group">
             <span className="field-label">Pick an Avatar</span>
             <div className="avatar-picker-grid">
@@ -208,11 +271,7 @@ export function HomeScreen({
             </div>
           )}
 
-          {!isConnected && (
-            <div className="notice-banner">
-              Connecting to game server...
-            </div>
-          )}
+          {!isConnected && <div className="notice-banner">Connecting to game server...</div>}
 
           <button
             id={mode === 'create' ? 'btn-create-room' : 'btn-join-room'}

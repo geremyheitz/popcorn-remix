@@ -15,8 +15,14 @@ import type {
   ReactionEvent,
   RemixStory,
   RoomActionResponse,
+  UpdateSettingsPayload,
 } from '../../shared/types.js';
-import { generateLuckyTurn, isGeminiConfigured, streamRemixStory } from './gemini.js';
+import {
+  generateLuckyTurn,
+  generateMoviePoster,
+  isGeminiConfigured,
+  streamRemixStory,
+} from './gemini.js';
 import {
   createCustomGenre,
   formatPopcornStory,
@@ -93,16 +99,21 @@ async function runRemixStream(room: InternalRoom, genre: Genre, jobId: number): 
   if (room.remixJobId !== jobId) return;
 
   const promptText = formatPopcornStory(room.words);
+  const gradeLevel = room.gradeLevel;
+  const authorNames = Array.from(new Set(room.words.map((w) => w.playerName)));
+
   const story: RemixStory = {
     id: crypto.randomUUID(),
     roundNumber: room.roundNumber,
     genre,
+    gradeLevel,
     promptText,
     words: [...room.words],
     title: '',
     body: '',
     isStreaming: true,
     isDemoMode: !isGeminiConfigured(),
+    posterStatus: 'generating',
     createdAt: Date.now(),
   };
 
@@ -113,6 +124,7 @@ async function runRemixStream(room: InternalRoom, genre: Genre, jobId: number): 
   const result = await streamRemixStory(
     promptText,
     genre,
+    gradeLevel,
     {
       onReset: () => {
         if (room.remixJobId !== jobId || !room.currentRemix) return;
@@ -143,8 +155,57 @@ async function runRemixStream(room: InternalRoom, genre: Genre, jobId: number): 
   room.currentRemix.error = result.error;
   room.phase = 'reveal';
 
-  room.history = [{ ...room.currentRemix }, ...room.history].slice(0, 30);
+  const savedEntry: RemixStory = { ...room.currentRemix };
+  room.history = [savedEntry, ...room.history].slice(0, 30);
   broadcastRoom(room);
+
+  // Generate the Movie Poster right away in the background and push it live when ready
+  const finalTitle = room.currentRemix.title;
+  const finalBody = room.currentRemix.body;
+  const storyId = story.id;
+
+  void generateMoviePoster({
+    title: finalTitle,
+    body: finalBody,
+    promptText,
+    genre,
+    gradeLevel,
+    authorNames,
+  })
+    .then((poster) => {
+      const targetHistory = room.history.find((h) => h.id === storyId);
+      if (targetHistory) {
+        targetHistory.posterUrl = poster.posterUrl;
+        targetHistory.posterKind = poster.posterKind;
+        targetHistory.posterNote = poster.posterNote;
+        targetHistory.posterStatus = 'ready';
+      }
+      if (room.currentRemix && room.currentRemix.id === storyId) {
+        room.currentRemix.posterUrl = poster.posterUrl;
+        room.currentRemix.posterKind = poster.posterKind;
+        room.currentRemix.posterNote = poster.posterNote;
+        room.currentRemix.posterStatus = 'ready';
+      }
+      io.to(room.code).emit('remix:poster', {
+        remixId: storyId,
+        posterStatus: 'ready',
+        posterUrl: poster.posterUrl,
+        posterKind: poster.posterKind,
+        posterNote: poster.posterNote,
+      });
+    })
+    .catch((err) => {
+      console.error('[poster] Failed to generate movie poster:', err);
+      const targetHistory = room.history.find((h) => h.id === storyId);
+      if (targetHistory) targetHistory.posterStatus = 'error';
+      if (room.currentRemix && room.currentRemix.id === storyId) {
+        room.currentRemix.posterStatus = 'error';
+      }
+      io.to(room.code).emit('remix:poster', {
+        remixId: storyId,
+        posterStatus: 'error',
+      });
+    });
 }
 
 function runSpinAndRemix(room: InternalRoom, isReRemix: boolean): { ok: true } | { ok: false; error: string } {
@@ -199,6 +260,22 @@ io.on('connection', (socket) => {
       if (!result.ok) {
         cb?.({ ok: false, error: result.error });
         return;
+      }
+      broadcastRoom(result.room);
+      cb?.({ ok: true });
+    },
+  );
+
+  socket.on(
+    'room:updateSettings',
+    (updates: UpdateSettingsPayload, cb?: (res: RoomActionResponse) => void) => {
+      const result = rooms.updateSettings(socket.id, updates);
+      if (!result.ok) {
+        cb?.({ ok: false, error: result.error });
+        return;
+      }
+      if (result.timerChanged && result.room.phase === 'writing') {
+        resetRoomTurnTimer(result.room);
       }
       broadcastRoom(result.room);
       cb?.({ ok: true });
@@ -412,6 +489,10 @@ io.on('connection', (socket) => {
       if (ctx.room.phase !== 'choose-genre') {
         cb?.({ ok: false, error: 'Genre selection is not currently open.' });
         return;
+      }
+
+      if (payload?.gradeLevel) {
+        rooms.updateSettings(socket.id, { gradeLevel: payload.gradeLevel });
       }
 
       if (payload?.mode === 'spin') {

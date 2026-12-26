@@ -1,7 +1,12 @@
 import { useState } from 'react';
 import { Check, Copy, Crown, Link2, Lock, Play, Sparkles } from 'lucide-react';
 import { PLAYER_AVATARS, PLAYER_COLORS } from '../../../shared/genres.js';
-import type { RoomState } from '../../../shared/types.js';
+import type {
+  GradeLevel,
+  RoomState,
+  TurnTimerSeconds,
+  UpdateSettingsPayload,
+} from '../../../shared/types.js';
 
 interface LobbyScreenProps {
   room: RoomState;
@@ -9,6 +14,31 @@ interface LobbyScreenProps {
   actionError: string | null;
   onStartGame: () => void;
   onUpdateProfile: (updates: { avatar?: string; color?: string }) => void;
+  onUpdateSettings: (updates: UpdateSettingsPayload) => void;
+}
+
+const TIMER_OPTIONS: { value: TurnTimerSeconds; label: string }[] = [
+  { value: 30, label: '30 sec' },
+  { value: 60, label: '1 min' },
+  { value: 0, label: 'None' },
+];
+
+const GRADE_OPTIONS: { value: GradeLevel; label: string }[] = [
+  { value: 'elementary', label: 'Elementary' },
+  { value: 'teen', label: 'Teen' },
+  { value: 'adult', label: 'Adult' },
+];
+
+function formatTimerLabel(seconds: TurnTimerSeconds): string {
+  if (seconds === 0) return 'Untimed';
+  if (seconds === 60) return '1 min per turn';
+  return `${seconds}s per turn`;
+}
+
+function formatGradeLabel(grade: GradeLevel): string {
+  if (grade === 'elementary') return 'Elementary';
+  if (grade === 'teen') return 'Teen';
+  return 'Adult';
 }
 
 export function LobbyScreen({
@@ -17,6 +47,7 @@ export function LobbyScreen({
   actionError,
   onStartGame,
   onUpdateProfile,
+  onUpdateSettings,
 }: LobbyScreenProps) {
   const [copiedType, setCopiedType] = useState<'code' | 'link' | null>(null);
   const me = room.players.find((p) => p.id === playerId);
@@ -166,12 +197,62 @@ export function LobbyScreen({
               Players in the Circle
             </h2>
             <p style={{ margin: '4px 0 0', color: 'var(--ink-secondary)', fontSize: '0.9rem', fontWeight: 600 }}>
-              Turns go clockwise in the order players join (30s per turn).
+              Turns go clockwise · {formatTimerLabel(room.turnTimerSeconds)} ·{' '}
+              {formatGradeLabel(room.gradeLevel)} story
             </p>
           </div>
           <span className="stat-pill">
             {connectedCount} {connectedCount === 1 ? 'player' : 'players'}
           </span>
+        </div>
+
+        {/* Game Settings Panel (Editable by Host, visible to everyone) */}
+        <div className="lobby-settings-panel" aria-label="Room settings">
+          <div className="field-group">
+            <span className="field-label">Turn Timer</span>
+            {isHost ? (
+              <div className="segmented-pills" role="radiogroup" aria-label="Turn timer">
+                {TIMER_OPTIONS.map((opt) => (
+                  <button
+                    key={opt.value}
+                    id={`lobby-timer-${opt.value}`}
+                    type="button"
+                    role="radio"
+                    aria-checked={room.turnTimerSeconds === opt.value}
+                    className={`seg-pill ${room.turnTimerSeconds === opt.value ? 'active' : ''}`}
+                    onClick={() => onUpdateSettings({ turnTimerSeconds: opt.value })}
+                  >
+                    {opt.label}
+                  </button>
+                ))}
+              </div>
+            ) : (
+              <span className="stat-pill">{formatTimerLabel(room.turnTimerSeconds)}</span>
+            )}
+          </div>
+
+          <div className="field-group">
+            <span className="field-label">Story Grade Level</span>
+            {isHost ? (
+              <div className="segmented-pills" role="radiogroup" aria-label="Story grade level">
+                {GRADE_OPTIONS.map((opt) => (
+                  <button
+                    key={opt.value}
+                    id={`lobby-grade-${opt.value}`}
+                    type="button"
+                    role="radio"
+                    aria-checked={room.gradeLevel === opt.value}
+                    className={`seg-pill ${room.gradeLevel === opt.value ? 'active' : ''}`}
+                    onClick={() => onUpdateSettings({ gradeLevel: opt.value })}
+                  >
+                    {opt.label}
+                  </button>
+                ))}
+              </div>
+            ) : (
+              <span className="stat-pill">{formatGradeLabel(room.gradeLevel)}</span>
+            )}
+          </div>
         </div>
 
         <div className="player-grid">

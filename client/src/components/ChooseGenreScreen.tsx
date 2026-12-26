@@ -1,21 +1,29 @@
 import { useState, type FormEvent } from 'react';
 import { Crown, Dices, Sparkles, Wand2 } from 'lucide-react';
-import { formatTokenList } from '../../../shared/tokens.js';
 import { GENRES } from '../../../shared/genres.js';
-import type { ChooseGenrePayload, RoomState } from '../../../shared/types.js';
+import { formatTokenList } from '../../../shared/tokens.js';
+import type { ChooseGenrePayload, GradeLevel, RoomState } from '../../../shared/types.js';
 
 interface ChooseGenreScreenProps {
   room: RoomState;
   playerId: string;
   actionError: string | null;
   onChooseGenre: (payload: ChooseGenrePayload) => void;
+  onUpdateGradeLevel: (gradeLevel: GradeLevel) => void;
 }
+
+const GRADE_OPTIONS: { value: GradeLevel; label: string }[] = [
+  { value: 'elementary', label: 'Elementary' },
+  { value: 'teen', label: 'Teen' },
+  { value: 'adult', label: 'Adult' },
+];
 
 export function ChooseGenreScreen({
   room,
   playerId,
   actionError,
   onChooseGenre,
+  onUpdateGradeLevel,
 }: ChooseGenreScreenProps) {
   const [customGenre, setCustomGenre] = useState('');
 
@@ -28,14 +36,14 @@ export function ChooseGenreScreen({
     e.preventDefault();
     const cleaned = customGenre.trim();
     if (cleaned.length < 2) return;
-    onChooseGenre({ mode: 'custom', customGenre: cleaned });
+    onChooseGenre({ mode: 'custom', customGenre: cleaned, gradeLevel: room.gradeLevel });
   };
 
   return (
     <main className="choose-genre-layout">
       <section className="card card-warm" aria-label="Completed popcorn story">
         <div style={{ fontSize: '0.82rem', fontWeight: 800, color: 'var(--ink-secondary)', marginBottom: 6 }}>
-          YOUR POPCORN STORY ({room.words.length} ENTRIES)
+          YOUR POPCORN STORY ({room.words.length} WORDS)
         </div>
         <p className="choose-genre-story-quote">“{storyText}”</p>
       </section>
@@ -55,11 +63,30 @@ export function ChooseGenreScreen({
               id="btn-choose-spin-wheel"
               type="button"
               className="btn btn-coral btn-lg"
-              onClick={() => onChooseGenre({ mode: 'spin' })}
+              onClick={() => onChooseGenre({ mode: 'spin', gradeLevel: room.gradeLevel })}
             >
               <Dices size={22} />
               Spin the Wheel!
             </button>
+          </div>
+
+          <div className="choose-grade-bar">
+            <span className="field-label">Story Grade Level:</span>
+            <div className="segmented-pills" role="radiogroup" aria-label="Story grade level">
+              {GRADE_OPTIONS.map((opt) => (
+                <button
+                  key={opt.value}
+                  id={`choose-grade-${opt.value}`}
+                  type="button"
+                  role="radio"
+                  aria-checked={room.gradeLevel === opt.value}
+                  className={`seg-pill ${room.gradeLevel === opt.value ? 'active' : ''}`}
+                  onClick={() => onUpdateGradeLevel(opt.value)}
+                >
+                  {opt.label}
+                </button>
+              ))}
+            </div>
           </div>
 
           {actionError && (
@@ -79,7 +106,9 @@ export function ChooseGenreScreen({
                   backgroundColor: genre.color,
                   color: genre.textColor,
                 }}
-                onClick={() => onChooseGenre({ mode: 'preset', genreId: genre.id })}
+                onClick={() =>
+                  onChooseGenre({ mode: 'preset', genreId: genre.id, gradeLevel: room.gradeLevel })
+                }
               >
                 <span className="genre-choice-emoji">{genre.emoji}</span>
                 <span className="genre-choice-name">{genre.name}</span>
@@ -129,7 +158,7 @@ export function ChooseGenreScreen({
           </p>
           <div className="notice-banner">
             <Sparkles size={17} />
-            <span>Get ready—the reveal starts the moment they pick!</span>
+            <span>Get ready—the story &amp; movie poster start the moment they pick!</span>
           </div>
         </section>
       )}

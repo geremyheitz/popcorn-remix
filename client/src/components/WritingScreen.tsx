@@ -95,6 +95,7 @@ export function WritingScreen({
   const canRemix = room.words.length >= room.minWordsToRemix;
   const hasPreviousWord = room.words.length > 0;
   const hasOpenDoubleQuote = useMemo(() => countOpenDoubleQuotes(room.words), [room.words]);
+  const isTimed = room.turnTimerSeconds > 0 && room.turnDurationMs > 0;
 
   const sentenceCount = room.words.filter((w) => /[.!?]["'”’)\]]*$/.test(w.word)).length;
 
@@ -110,25 +111,31 @@ export function WritingScreen({
     return Boolean(firstTok?.kind === 'punctuation' && /[.!?]$/.test(firstTok.text));
   }, [storyStartsSentence, parsedInput]);
 
-  // Smooth 100ms countdown tick for the 30s turn timer
+  // Smooth 100ms countdown tick when timed
   useEffect(() => {
-    if (!room.turnEndsAt || room.isLuckyGenerating) return;
+    if (!isTimed || !room.turnEndsAt || room.isLuckyGenerating) return;
     const id = window.setInterval(() => {
       setNowMs(Date.now());
     }, 100);
     return () => window.clearInterval(id);
-  }, [room.turnEndsAt, room.isLuckyGenerating]);
+  }, [isTimed, room.turnEndsAt, room.isLuckyGenerating]);
 
   const remainingMs =
-    room.turnEndsAt && !room.isLuckyGenerating
+    isTimed && room.turnEndsAt && !room.isLuckyGenerating
       ? Math.max(0, room.turnEndsAt - nowMs)
       : room.turnDurationMs;
-  const remainingSeconds = Math.ceil(remainingMs / 1000);
-  const timerPercent = Math.max(
-    0,
-    Math.min(100, (remainingMs / Math.max(1, room.turnDurationMs)) * 100),
-  );
-  const timerUrgent = !room.isLuckyGenerating && room.turnEndsAt !== null && remainingSeconds <= 6;
+  const remainingSeconds = isTimed ? Math.ceil(remainingMs / 1000) : 0;
+  const timerPercent = isTimed
+    ? Math.max(0, Math.min(100, (remainingMs / Math.max(1, room.turnDurationMs)) * 100))
+    : 100;
+  const timerUrgent =
+    isTimed && !room.isLuckyGenerating && room.turnEndsAt !== null && remainingSeconds <= 6;
+
+  const timerDisplayText = !isTimed
+    ? 'Untimed'
+    : room.isLuckyGenerating
+      ? 'AI...'
+      : `${remainingSeconds}s`;
 
   // Vibrate phone, play optional chime, and flash spotlight when it becomes YOUR turn
   useEffect(() => {
@@ -179,48 +186,103 @@ export function WritingScreen({
 
   return (
     <main className="writing-layout">
-      {/* BIG & OBVIOUS ON-DECK ALERT BANNER */}
-      {isOnDeck && (
-        <div className="on-deck-alert-banner" role="status" aria-live="assertive" id="on-deck-banner">
-          <div className="on-deck-icon">
-            <Zap size={28} strokeWidth={2.75} />
-          </div>
-          <div className="on-deck-copy">
-            <strong>YOU ARE ON DECK — GET READY!</strong>
-            <span>
-              You go right after <strong>{activePlayer?.name ?? 'the current player'}</strong>!
-              Start thinking of your next 1–3 words now!
-            </span>
-          </div>
-          <span className="on-deck-pill">UP NEXT</span>
-        </div>
-      )}
-
-      {/* BIG YOUR-TURN ALERT BANNER */}
-      {isMyTurn && (
-        <div
-          className={`your-turn-banner ${justBecameMyTurn ? 'turn-flash' : ''}`}
-          role="status"
-          aria-live="assertive"
-          id="your-turn-banner"
-        >
-          <div className="your-turn-banner-left">
-            <span style={{ fontSize: '1.6rem' }}>{me?.avatar ?? '🍿'}</span>
-            <div>
-              <strong>IT’S YOUR TURN!</strong>
+      {/* STICKY STATUS + TIMER + ON-DECK HEADER (stays pinned & unmistakable on mobile!) */}
+      <div className="sticky-turn-region">
+        {isOnDeck ? (
+          <div className="on-deck-alert-banner" role="status" aria-live="assertive" id="on-deck-banner">
+            <div className="on-deck-icon">
+              <Zap size={26} strokeWidth={2.75} />
+            </div>
+            <div className="on-deck-copy">
+              <strong>YOUR TURN IS NEXT!</strong>
               <span>
-                Add 1 to {room.maxTokensPerTurn} words in one shot (punctuation counts as a word),
-                click Pass, or try Feeling Lucky!
+                You’re up right after <strong>{activePlayer?.name ?? 'current player'}</strong> — get
+                your 1–3 words ready!
               </span>
             </div>
+            <div className="on-deck-right">
+              <span className="on-deck-pill">UP NEXT</span>
+              <div className={`timer-badge timer-badge-compact ${timerUrgent ? 'timer-urgent' : ''}`} id="on-deck-timer-badge">
+                <Clock size={16} strokeWidth={2.6} />
+                <span>{timerDisplayText}</span>
+              </div>
+            </div>
           </div>
+        ) : isMyTurn ? (
+          <div
+            className={`your-turn-banner ${justBecameMyTurn ? 'turn-flash' : ''}`}
+            role="status"
+            aria-live="assertive"
+            id="your-turn-banner"
+          >
+            <div className="your-turn-banner-left">
+              <span style={{ fontSize: '1.5rem' }}>{me?.avatar ?? '🍿'}</span>
+              <div>
+                <strong>IT’S YOUR TURN!</strong>
+                <span className="hide-on-xs">
+                  Add 1 to {room.maxTokensPerTurn} words (punctuation counts as 1), Pass, or try
+                  Feeling Lucky!
+                </span>
+              </div>
+            </div>
 
-          <div className={`timer-badge ${timerUrgent ? 'timer-urgent' : ''}`} id="turn-timer-badge">
-            <Clock size={18} strokeWidth={2.6} />
-            <span>{room.isLuckyGenerating ? 'AI...' : `${remainingSeconds}s`}</span>
+            <div className={`timer-badge ${timerUrgent ? 'timer-urgent' : ''}`} id="turn-timer-badge">
+              <Clock size={17} strokeWidth={2.6} />
+              <span>{timerDisplayText}</span>
+            </div>
           </div>
-        </div>
-      )}
+        ) : (
+          <div className="mobile-waiting-sticky" role="status" aria-live="polite" id="mobile-waiting-bar">
+            <div className="mobile-waiting-left">
+              <span style={{ fontSize: '1.25rem' }}>{activePlayer?.avatar ?? '🍿'}</span>
+              <strong>
+                {room.isLuckyGenerating
+                  ? `🍀 Feeling Lucky for ${activePlayer?.name ?? 'player'}...`
+                  : `${activePlayer?.name ?? 'Next player'} is up...`}
+              </strong>
+            </div>
+            <div className={`timer-badge timer-badge-compact ${timerUrgent ? 'timer-urgent' : ''}`} id="waiting-timer-badge">
+              <Clock size={15} strokeWidth={2.6} />
+              <span>{timerDisplayText}</span>
+            </div>
+          </div>
+        )}
+
+        {/* Sticky thin countdown progress bar right under banner */}
+        {isTimed && (
+          <div className="turn-timer-track" aria-hidden="true">
+            <div
+              className={`turn-timer-fill ${timerUrgent ? 'urgent' : ''} ${
+                room.isLuckyGenerating ? 'paused' : ''
+              }`}
+              style={{ width: `${timerPercent}%` }}
+            />
+          </div>
+        )}
+      </div>
+
+      {/* COMPACT HORIZONTAL PLAYER STRIP FOR MOBILE (keeps timer, on-deck, story & input above the fold!) */}
+      <div className="mobile-circle-strip" aria-label="Player turn order">
+        {room.players.map((p) => {
+          const isActive = p.id === room.currentTurnPlayerId;
+          const seatIsOnDeck = p.id === room.onDeckPlayerId;
+          return (
+            <div
+              key={p.id}
+              className={`mobile-seat-pill ${isActive ? 'active' : ''} ${
+                seatIsOnDeck ? 'on-deck' : ''
+              } ${!p.connected ? 'disconnected' : ''}`}
+            >
+              <span className="mobile-seat-avatar" style={{ backgroundColor: p.color }}>
+                {p.avatar}
+              </span>
+              <span className="mobile-seat-name">{p.id === playerId ? 'You' : p.name}</span>
+              {isActive && <span className="mobile-seat-tag tag-now">NOW</span>}
+              {seatIsOnDeck && <span className="mobile-seat-tag tag-next">NEXT</span>}
+            </div>
+          );
+        })}
+      </div>
 
       <section className="card circle-stage-card" aria-label="Popcorn story stage">
         <div className="circle-header-bar">
@@ -236,11 +298,9 @@ export function WritingScreen({
           </div>
 
           <div className="story-stats">
-            {!isMyTurn && (
-              <span className={`stat-pill ${timerUrgent ? 'stat-pill-urgent' : ''}`}>
-                ⏱ {room.isLuckyGenerating ? 'AI...' : `${remainingSeconds}s`}
-              </span>
-            )}
+            <span className={`stat-pill ${timerUrgent ? 'stat-pill-urgent' : ''}`}>
+              ⏱ {timerDisplayText}
+            </span>
             <span className="stat-pill">
               {room.words.length} {room.words.length === 1 ? 'word' : 'words'}
             </span>
@@ -250,19 +310,9 @@ export function WritingScreen({
           </div>
         </div>
 
-        {/* 30-second visual countdown bar */}
-        <div className="turn-timer-track" aria-hidden="true">
-          <div
-            className={`turn-timer-fill ${timerUrgent ? 'urgent' : ''} ${
-              room.isLuckyGenerating ? 'paused' : ''
-            }`}
-            style={{ width: `${timerPercent}%` }}
-          />
-        </div>
-
         <div className="table-arena">
-          {/* Player Circle Visual */}
-          <aside className="circle-ring-panel" aria-label="Player turn circle">
+          {/* Desktop Circular Player Ring */}
+          <aside className="circle-ring-panel desktop-only-circle" aria-label="Player turn circle">
             <div className="circle-ring-title">
               <span>The Circle</span>
               <span>↻ Clockwise</span>
@@ -455,43 +505,45 @@ export function WritingScreen({
               />
             </div>
 
-            <button
-              id="btn-submit-word"
-              type="submit"
-              className="btn btn-primary btn-lg"
-              disabled={!isMyTurn || room.isLuckyGenerating || !parsedInput.isValid}
-            >
-              <Send size={18} strokeWidth={2.5} />
-              Pop Turn
-            </button>
+            <div className="turn-action-buttons">
+              <button
+                id="btn-submit-word"
+                type="submit"
+                className="btn btn-primary btn-lg"
+                disabled={!isMyTurn || room.isLuckyGenerating || !parsedInput.isValid}
+              >
+                <Send size={18} strokeWidth={2.5} />
+                Pop Turn
+              </button>
 
-            {isMyTurn && (
-              <>
-                <button
-                  id="btn-pass-turn"
-                  type="button"
-                  className="btn btn-lg"
-                  disabled={room.isLuckyGenerating}
-                  onClick={handlePass}
-                  title="Pass your turn without adding any words (0 words)"
-                >
-                  <FastForward size={18} strokeWidth={2.5} />
-                  Pass
-                </button>
+              {isMyTurn && (
+                <>
+                  <button
+                    id="btn-pass-turn"
+                    type="button"
+                    className="btn btn-lg"
+                    disabled={room.isLuckyGenerating}
+                    onClick={handlePass}
+                    title="Pass your turn without adding any words (0 words)"
+                  >
+                    <FastForward size={18} strokeWidth={2.5} />
+                    Pass
+                  </button>
 
-                <button
-                  id="btn-feeling-lucky"
-                  type="button"
-                  className="btn btn-sky btn-lg"
-                  disabled={room.isLuckyGenerating}
-                  onClick={onFeelingLucky}
-                  title="Let AI add 1–3 surprise words (and optional punctuation) for you!"
-                >
-                  <Dices size={18} strokeWidth={2.5} />
-                  {room.isLuckyGenerating ? 'Rolling...' : 'Feeling Lucky'}
-                </button>
-              </>
-            )}
+                  <button
+                    id="btn-feeling-lucky"
+                    type="button"
+                    className="btn btn-sky btn-lg"
+                    disabled={room.isLuckyGenerating}
+                    onClick={onFeelingLucky}
+                    title="Let AI add 1–3 surprise words (and optional punctuation) for you!"
+                  >
+                    <Dices size={18} strokeWidth={2.5} />
+                    {room.isLuckyGenerating ? 'Rolling...' : 'Lucky'}
+                  </button>
+                </>
+              )}
+            </div>
           </div>
 
           {(localHint || actionError) && (

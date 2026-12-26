@@ -2,6 +2,8 @@ import type { Genre } from './genres.js';
 import type { PunctuationAttach, TokenKind } from './tokens.js';
 
 export type RoomPhase = 'lobby' | 'writing' | 'choose-genre' | 'spinning' | 'remixing' | 'reveal';
+export type GradeLevel = 'elementary' | 'teen' | 'adult';
+export type TurnTimerSeconds = 30 | 60 | 0;
 
 export interface Player {
   id: string;
@@ -38,12 +40,17 @@ export interface RemixStory {
   id: string;
   roundNumber: number;
   genre: Genre;
+  gradeLevel: GradeLevel;
   promptText: string;
   words: WordEntry[];
   title: string;
   body: string;
   isStreaming: boolean;
   isDemoMode: boolean;
+  posterStatus: 'generating' | 'ready' | 'error';
+  posterUrl?: string;
+  posterKind?: 'raster' | 'vector';
+  posterNote?: string;
   error?: string;
   createdAt: number;
 }
@@ -52,6 +59,8 @@ export interface RoomState {
   code: string;
   phase: RoomPhase;
   roundNumber: number;
+  gradeLevel: GradeLevel;
+  turnTimerSeconds: TurnTimerSeconds;
   players: Player[];
   currentTurnPlayerId: string | null;
   onDeckPlayerId: string | null;
@@ -81,12 +90,20 @@ export interface CreateRoomPayload {
   avatar: string;
   color: string;
   playerId?: string;
+  gradeLevel?: GradeLevel;
+  turnTimerSeconds?: TurnTimerSeconds;
+}
+
+export interface UpdateSettingsPayload {
+  gradeLevel?: GradeLevel;
+  turnTimerSeconds?: TurnTimerSeconds;
 }
 
 export interface ChooseGenrePayload {
   mode: 'spin' | 'preset' | 'custom';
   genreId?: string;
   customGenre?: string;
+  gradeLevel?: GradeLevel;
 }
 
 export interface RoomActionResponse {
