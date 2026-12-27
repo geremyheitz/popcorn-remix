@@ -265,12 +265,21 @@ export default function App() {
     color: string,
     gradeLevel: GradeLevel,
     turnTimerSeconds: TurnTimerSeconds,
+    maxTokensPerTurn: number,
   ) => {
     setHomeError(null);
     setIsSubmitting(true);
     socket.emit(
       'room:create',
-      { name, avatar, color, playerId: session.playerId, gradeLevel, turnTimerSeconds },
+      {
+        name,
+        avatar,
+        color,
+        playerId: session.playerId,
+        gradeLevel,
+        turnTimerSeconds,
+        maxTokensPerTurn,
+      },
       (res: RoomActionResponse) => {
         setIsSubmitting(false);
         if (!res.ok || !res.room || !res.playerId) {

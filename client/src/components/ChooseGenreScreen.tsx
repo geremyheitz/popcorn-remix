@@ -12,10 +12,10 @@ interface ChooseGenreScreenProps {
   onUpdateGradeLevel: (gradeLevel: GradeLevel) => void;
 }
 
-const GRADE_OPTIONS: { value: GradeLevel; label: string }[] = [
-  { value: 'elementary', label: 'Elementary' },
-  { value: 'teen', label: 'Teen' },
-  { value: 'adult', label: 'Adult' },
+const GRADE_OPTIONS: { value: GradeLevel; label: string; hint: string }[] = [
+  { value: 'elementary', label: 'Elementary', hint: '~4th grade reading level' },
+  { value: 'teen', label: 'Teen', hint: '~8th grade reading level' },
+  { value: 'adult', label: 'Adult', hint: 'Adult reading level' },
 ];
 
 export function ChooseGenreScreen({
@@ -80,6 +80,7 @@ export function ChooseGenreScreen({
                   type="button"
                   role="radio"
                   aria-checked={room.gradeLevel === opt.value}
+                  title={opt.hint}
                   className={`seg-pill ${room.gradeLevel === opt.value ? 'active' : ''}`}
                   onClick={() => onUpdateGradeLevel(opt.value)}
                 >

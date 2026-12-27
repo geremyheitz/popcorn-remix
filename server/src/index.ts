@@ -363,7 +363,7 @@ io.on('connection', (socket) => {
 
     try {
       const storySoFar = formatPopcornStory(room.words);
-      const tokens = await generateLuckyTurn(storySoFar);
+      const tokens = await generateLuckyTurn(storySoFar, room.maxTokensPerTurn);
 
       if (
         room.phase !== 'writing' ||

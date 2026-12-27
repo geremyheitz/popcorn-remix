@@ -28,6 +28,7 @@ const DISCONNECT_GRACE_MS = 45_000;
 const SPIN_DURATION_MS = 4_400;
 export const DEFAULT_TURN_TIMER_SECONDS: TurnTimerSeconds = 30;
 export const DEFAULT_GRADE_LEVEL: GradeLevel = 'adult';
+export const DEFAULT_MAX_TOKENS_PER_TURN = MAX_TOKENS_PER_TURN;
 
 function sanitizeGradeLevel(raw: unknown): GradeLevel {
   if (raw === 'elementary' || raw === 'teen' || raw === 'adult') return raw;
@@ -37,6 +38,16 @@ function sanitizeGradeLevel(raw: unknown): GradeLevel {
 function sanitizeTurnTimerSeconds(raw: unknown): TurnTimerSeconds {
   if (raw === 0 || raw === 30 || raw === 60) return raw;
   return DEFAULT_TURN_TIMER_SECONDS;
+}
+
+function sanitizeMaxTokensPerTurn(raw: unknown): number {
+  if (typeof raw !== 'number' || !Number.isFinite(raw)) {
+    return DEFAULT_MAX_TOKENS_PER_TURN;
+  }
+  const n = Math.floor(raw);
+  if (n === 0) return 0; // Unlimited
+  if (n >= 1 && n <= 50) return n;
+  return DEFAULT_MAX_TOKENS_PER_TURN;
 }
 
 interface InternalPlayer extends Player {
@@ -50,6 +61,7 @@ export interface InternalRoom {
   roundNumber: number;
   gradeLevel: GradeLevel;
   turnTimerSeconds: TurnTimerSeconds;
+  maxTokensPerTurn: number;
   players: InternalPlayer[];
   currentTurnPlayerId: string | null;
   currentTurnBatchId: string;
@@ -153,7 +165,7 @@ export class RoomManager {
       players: room.players.map(({ socketId: _s, disconnectTimer: _t, ...pub }) => pub),
       currentTurnPlayerId: room.currentTurnPlayerId,
       onDeckPlayerId: onDeckPlayerId !== room.currentTurnPlayerId ? onDeckPlayerId : null,
-      maxTokensPerTurn: MAX_TOKENS_PER_TURN,
+      maxTokensPerTurn: room.maxTokensPerTurn,
       turnDurationMs: room.turnTimerSeconds * 1000,
       turnEndsAt: room.turnEndsAt,
       isLuckyGenerating: room.isLuckyGenerating,
@@ -223,6 +235,7 @@ export class RoomManager {
       roundNumber: 1,
       gradeLevel: sanitizeGradeLevel(payload.gradeLevel),
       turnTimerSeconds: sanitizeTurnTimerSeconds(payload.turnTimerSeconds),
+      maxTokensPerTurn: sanitizeMaxTokensPerTurn(payload.maxTokensPerTurn),
       players: [host],
       currentTurnPlayerId: host.id,
       currentTurnBatchId: crypto.randomUUID(),
@@ -264,6 +277,9 @@ export class RoomManager {
         room.turnTimerSeconds = nextTimer;
         timerChanged = true;
       }
+    }
+    if (updates.maxTokensPerTurn !== undefined) {
+      room.maxTokensPerTurn = sanitizeMaxTokensPerTurn(updates.maxTokensPerTurn);
     }
     room.updatedAt = Date.now();
     return { ok: true, room, timerChanged };
@@ -509,17 +525,20 @@ export class RoomManager {
     }
 
     const trimmed = rawText.trim();
-    if (trimmed.length > 80) {
-      return { ok: false, error: 'Keep your turn under 80 characters.' };
+    const maxChars =
+      room.maxTokensPerTurn === 0 ? 400 : Math.max(80, room.maxTokensPerTurn * 24);
+    if (trimmed.length > maxChars) {
+      return { ok: false, error: `Keep your turn under ${maxChars} characters.` };
     }
 
     const parsed = parseTurnInput(
       trimmed,
       room.words.length > 0,
       countOpenDoubleQuotes(room.words),
+      room.maxTokensPerTurn,
     );
     if (!parsed.isValid) {
-      return { ok: false, error: parsed.error ?? 'Enter 1–3 words (or click Pass).' };
+      return { ok: false, error: parsed.error ?? 'Enter valid words (or click Pass).' };
     }
 
     const batchId = room.currentTurnBatchId;
@@ -578,8 +597,10 @@ export class RoomManager {
       rawTokens.join(' '),
       room.words.length > 0,
       countOpenDoubleQuotes(room.words),
+      0,
     );
-    const chosen = parsed.tokens.slice(0, MAX_TOKENS_PER_TURN);
+    const maxCap = room.maxTokensPerTurn === 0 ? 6 : room.maxTokensPerTurn;
+    const chosen = parsed.tokens.slice(0, maxCap);
     const batchId = room.currentTurnBatchId;
     const added: WordEntry[] = [];
 

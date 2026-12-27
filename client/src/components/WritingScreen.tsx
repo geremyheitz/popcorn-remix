@@ -96,12 +96,19 @@ export function WritingScreen({
   const hasPreviousWord = room.words.length > 0;
   const hasOpenDoubleQuote = useMemo(() => countOpenDoubleQuotes(room.words), [room.words]);
   const isTimed = room.turnTimerSeconds > 0 && room.turnDurationMs > 0;
+  const isUnlimited = room.maxTokensPerTurn === 0;
+  const wordLimitPhrase = isUnlimited
+    ? 'as many words as you want'
+    : room.maxTokensPerTurn === 1
+      ? '1 word'
+      : `1–${room.maxTokensPerTurn} words`;
+  const maxInputChars = isUnlimited ? 400 : Math.max(80, room.maxTokensPerTurn * 24);
 
   const sentenceCount = room.words.filter((w) => /[.!?]["'”’)\]]*$/.test(w.word)).length;
 
   const parsedInput = useMemo(
-    () => parseTurnInput(text, hasPreviousWord, hasOpenDoubleQuote),
-    [text, hasPreviousWord, hasOpenDoubleQuote],
+    () => parseTurnInput(text, hasPreviousWord, hasOpenDoubleQuote, room.maxTokensPerTurn),
+    [text, hasPreviousWord, hasOpenDoubleQuote, room.maxTokensPerTurn],
   );
 
   const storyStartsSentence = useMemo(() => storyEndsSentence(room.words), [room.words]);
@@ -168,7 +175,7 @@ export function WritingScreen({
   const handleSubmit = (e: FormEvent) => {
     e.preventDefault();
     if (!parsedInput.isValid) {
-      setLocalHint(parsedInput.error ?? 'Enter 1–3 words (or click Pass).');
+      setLocalHint(parsedInput.error ?? `Enter ${wordLimitPhrase} (or click Pass).`);
       return;
     }
     onSubmitWord(text.trim());
@@ -197,7 +204,7 @@ export function WritingScreen({
               <strong>YOUR TURN IS NEXT!</strong>
               <span>
                 You’re up right after <strong>{activePlayer?.name ?? 'current player'}</strong> — get
-                your 1–3 words ready!
+                your {isUnlimited ? 'next words' : wordLimitPhrase} ready!
               </span>
             </div>
             <div className="on-deck-right">
@@ -220,8 +227,7 @@ export function WritingScreen({
               <div>
                 <strong>IT’S YOUR TURN!</strong>
                 <span className="hide-on-xs">
-                  Add 1 to {room.maxTokensPerTurn} words (punctuation counts as 1), Pass, or try
-                  Feeling Lucky!
+                  Add {wordLimitPhrase} (punctuation counts as 1), Pass, or try Feeling Lucky!
                 </span>
               </div>
             </div>
@@ -387,7 +393,7 @@ export function WritingScreen({
                 </h2>
                 <p style={{ margin: 0, maxWidth: '44ch', fontWeight: 600 }}>
                   {isMyTurn
-                    ? 'Kick off the story! Type 1 to 3 words in the box below (punctuation counts as a word), or hit Feeling Lucky!'
+                    ? `Kick off the story! Type ${wordLimitPhrase} in the box below (punctuation counts as a word), or hit Feeling Lucky!`
                     : `${activePlayer?.name ?? 'The first player'} is kicking off the story...`}
                 </p>
               </div>
@@ -411,7 +417,9 @@ export function WritingScreen({
                     {room.isLuckyGenerating
                       ? 'feeling lucky...'
                       : isMyTurn
-                        ? '1–3 words...'
+                        ? isUnlimited
+                          ? 'your words...'
+                          : `${wordLimitPhrase}...`
                         : `${activePlayer?.name}...`}
                   </span>
                 </span>
@@ -430,7 +438,13 @@ export function WritingScreen({
                 fontWeight: 700,
               }}
             >
-              <span>Tip: Punctuation (. ! ? , &quot;) counts as 1 of your 3 words—e.g. &quot;. Charlie was&quot; = 3.</span>
+              <span>
+                {isUnlimited
+                  ? 'Tip: No word limit! Punctuation (. ! ? , ") counts as a word.'
+                  : room.maxTokensPerTurn === 1
+                    ? 'Tip: 1 word per turn — punctuation (. ! ? , ") counts as your 1 word.'
+                    : `Tip: Punctuation (. ! ? , ") counts as 1 of your ${room.maxTokensPerTurn} words—e.g. ". Charlie was" = 3.`}
+              </span>
               {!canRemix && (
                 <span>
                   {room.minWordsToRemix - room.words.length} more{' '}
@@ -462,11 +476,15 @@ export function WritingScreen({
                 }`}
               >
                 {parsedInput.count === 0
-                  ? `0 / ${room.maxTokensPerTurn} words (punctuation counts as 1)`
+                  ? isUnlimited
+                    ? '0 words (unlimited · punctuation counts as 1)'
+                    : `0 / ${room.maxTokensPerTurn} ${room.maxTokensPerTurn === 1 ? 'word' : 'words'} (punctuation counts as 1)`
                   : parsedInput.isValid
-                    ? `${parsedInput.count} / ${room.maxTokensPerTurn} ${
-                        parsedInput.count === 1 ? 'word' : 'words'
-                      } ready`
+                    ? isUnlimited
+                      ? `${parsedInput.count} ${parsedInput.count === 1 ? 'word' : 'words'} ready (unlimited)`
+                      : `${parsedInput.count} / ${room.maxTokensPerTurn} ${
+                          parsedInput.count === 1 ? 'word' : 'words'
+                        } ready`
                     : parsedInput.error}
               </span>
 
@@ -490,13 +508,17 @@ export function WritingScreen({
                   room.isLuckyGenerating
                     ? '🍀 Asking Gemini for a lucky turn...'
                     : isMyTurn
-                      ? 'Type 1–3 words (e.g. . Charlie was, the sleepy flamingo, tacos!)'
+                      ? isUnlimited
+                        ? 'Type as many words as you like (punctuation counts as 1)...'
+                        : room.maxTokensPerTurn === 1
+                          ? 'Type 1 word or punctuation mark (e.g. flamingo, !, .)'
+                          : `Type ${wordLimitPhrase} (e.g. . Charlie was, the sleepy flamingo, tacos!)`
                       : `Hang on—${activePlayer?.name ?? 'another player'} is typing...`
                 }
                 value={text}
                 onChange={(e) => {
                   setLocalHint(null);
-                  setText(e.target.value.slice(0, 80));
+                  setText(e.target.value.slice(0, maxInputChars));
                 }}
                 disabled={!isMyTurn || room.isLuckyGenerating}
                 autoComplete="off"
@@ -536,7 +558,13 @@ export function WritingScreen({
                     className="btn btn-sky btn-lg"
                     disabled={room.isLuckyGenerating}
                     onClick={onFeelingLucky}
-                    title="Let AI add 1–3 surprise words (and optional punctuation) for you!"
+                    title={
+                      isUnlimited
+                        ? 'Let AI add a few surprise words (and optional punctuation) for you!'
+                        : room.maxTokensPerTurn === 1
+                          ? 'Let AI add 1 surprise word for you!'
+                          : `Let AI add ${wordLimitPhrase} (and optional punctuation) for you!`
+                    }
                   >
                     <Dices size={18} strokeWidth={2.5} />
                     {room.isLuckyGenerating ? 'Rolling...' : 'Lucky'}

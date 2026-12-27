@@ -56,12 +56,25 @@ function delay(ms: number): Promise<void> {
 function getGradeLevelGuidance(gradeLevel: GradeLevel): string {
   switch (gradeLevel) {
     case 'elementary':
-      return 'Target audience: Elementary School (ages 7–10, G-rated). Use clear, playful, kid-friendly vocabulary, joyful imagination, and wholesome silly humor. Keep everything gentle, upbeat, and completely family-safe.';
+      return (
+        'Target reading level: 4th Grade (ages 9–10, G-rated). ' +
+        'Write with short, simple, easy-to-read sentences (mostly 8–14 words each) and everyday 4th-grade vocabulary—' +
+        'strictly avoid advanced, literary, or multi-syllable adult words, complex clauses, or dense metaphors. ' +
+        'Keep the storytelling super clear, fun, silly, and completely kid-friendly so a 4th grader can easily read it out loud.'
+      );
     case 'teen':
-      return 'Target audience: Teen / Young Adult (ages 13–17, PG/PG-13). Use lively YA storytelling, snappy dialogue, clever humor, and exciting momentum.';
+      return (
+        'Target reading level: 8th Grade (ages 13–14, PG/PG-13). ' +
+        'Write at a clear, approachable 8th-grade reading level with everyday teen vocabulary, crisp sentences, ' +
+        'snappy dialogue, and fun energy—avoid overly dense adult literary prose or obscure vocabulary.'
+      );
     case 'adult':
     default:
-      return 'Target audience: Adult. Use sharp, witty, vivid literary/cinematic prose with rich vocabulary, clever subtext, and mature party-game humor (keep it entertaining and non-graphic).';
+      return (
+        'Target reading level: Adult. ' +
+        'Use sharp, witty, vivid literary/cinematic prose with rich vocabulary, clever subtext, and mature party-game humor ' +
+        '(keep it entertaining and non-graphic).'
+      );
   }
 }
 
@@ -780,9 +793,17 @@ export async function generateMoviePoster(input: MoviePosterInput): Promise<Movi
   };
 }
 
-function buildFallbackLuckyTokens(storySoFar: string): string[] {
+function buildFallbackLuckyTokens(storySoFar: string, maxTokensPerTurn: number): string[] {
   const trimmed = storySoFar.trim();
   const pick = <T,>(arr: readonly T[]): T => arr[Math.floor(Math.random() * arr.length)];
+  const cap = maxTokensPerTurn === 0 ? 4 : Math.min(maxTokensPerTurn, 5);
+
+  if (cap === 1) {
+    const singleWords = trimmed
+      ? ['flamingo', 'exploded', 'tacos', 'whispered', 'glitter', 'pancakes', 'sprinted', 'accordion', 'portal', 'wobbled']
+      : ['Suddenly', 'Yesterday', 'Captain', 'Midnight', 'Penguins', 'Raccoons'];
+    return [pick(singleWords)];
+  }
 
   if (!trimmed) {
     const openers: string[][] = [
@@ -793,7 +814,7 @@ function buildFallbackLuckyTokens(storySoFar: string): string[] {
       ['A', 'sparkling', 'taco'],
       ['Nobody', 'expected', 'penguins'],
     ];
-    return pick(openers);
+    return pick(openers).slice(0, cap);
   }
 
   const continuations: string[][] = [
@@ -808,34 +829,45 @@ function buildFallbackLuckyTokens(storySoFar: string): string[] {
     ['screamed', ',', '"Wait'],
     ['stole', 'the', 'accordion'],
   ];
-  return pick(continuations);
+  return pick(continuations).slice(0, cap);
 }
 
 /**
- * Generates an "I'm Feeling Lucky" turn entry of 1 to 3 tokens (words and optional punctuation).
+ * Generates an "I'm Feeling Lucky" turn entry obeying the room's configured word limit
+ * (1 word when limit=1, 1..N when limit=N, or 2..5 when unlimited).
  */
-export async function generateLuckyTurn(storySoFar: string): Promise<string[]> {
+export async function generateLuckyTurn(
+  storySoFar: string,
+  maxTokensPerTurn: number = MAX_TOKENS_PER_TURN,
+): Promise<string[]> {
   if (!isGeminiConfigured()) {
-    return buildFallbackLuckyTokens(storySoFar);
+    return buildFallbackLuckyTokens(storySoFar, maxTokensPerTurn);
   }
 
   const apiKey = process.env.GEMINI_API_KEY!.trim();
   const model = getModelName();
   const ai = new GoogleGenAI({ apiKey });
 
+  const targetMax = maxTokensPerTurn === 0 ? 5 : Math.min(maxTokensPerTurn, 6);
+  const limitRule =
+    targetMax === 1
+      ? `Generate EXACTLY 1 single creative word as a 1-element JSON array (e.g. ["flamingo"] or ["exploded"]). Do NOT include punctuation.`
+      : `Generate a JSON array of 1 to ${targetMax} string tokens (each word AND each standalone punctuation mark like ".", "!", "?", "," counts as 1 token, max ${targetMax} total).`;
+
   const prompt = [
-    `You are playing a lively party game called "Popcorn Remix" where players take turns adding 1 to ${MAX_TOKENS_PER_TURN} words to a story.`,
+    `You are playing a lively party game called "Popcorn Remix" where players take turns adding words to a story.`,
     storySoFar.trim().length > 0
       ? `Story so far:\n"""\n${storySoFar.trim()}\n"""`
       : `The story has not started yet—you are giving the very first opening turn!`,
     ``,
-    `Generate the next player's turn as a JSON array of 1 to ${MAX_TOKENS_PER_TURN} string tokens.`,
+    limitRule,
     `Rules:`,
-    `- Each word AND each standalone punctuation mark (".", "!", "?", ",") counts as 1 token, for a maximum of ${MAX_TOKENS_PER_TURN} tokens total.`,
     `- Contractions like "don't" count as 1 word.`,
-    `- Examples of great 1–3 token turns: ["the", "flamingo", "!"], [".", "Suddenly", "she"], ["juggled", "three", "tacos"], ["exploded", "!"], ["whispered", "loudly"].`,
+    targetMax > 1
+      ? `- Examples of great turns: ["the", "flamingo", "!"], [".", "Suddenly", "she"], ["juggled", "tacos"].`
+      : `- Examples of great 1-word turns: ["flamingo"], ["exploded"], ["glitter"], ["whispered"].`,
     `- Make it grammatical, witty, and fun for the next player to build on!`,
-    `- Return ONLY a valid JSON array of 1 to ${MAX_TOKENS_PER_TURN} strings, with NO markdown fences and NO extra explanation.`,
+    `- Return ONLY a valid JSON array of strings, with NO markdown fences and NO extra explanation.`,
   ].join('\n');
 
   const maxAttempts = 3;
@@ -857,8 +889,13 @@ export async function generateLuckyTurn(storySoFar: string): Promise<string[]> {
         throw new SyntaxError('Expected JSON array of tokens');
       }
       const strings = parsed.filter((x): x is string => typeof x === 'string' && x.trim().length > 0);
-      const checked = parseTurnInput(strings.join(' '), storySoFar.trim().length > 0, false);
-      const sliced = checked.tokens.slice(0, MAX_TOKENS_PER_TURN).map((t) => t.text);
+      const checked = parseTurnInput(
+        strings.join(' '),
+        storySoFar.trim().length > 0,
+        false,
+        0,
+      );
+      const sliced = checked.tokens.slice(0, targetMax).map((t) => t.text);
       if (sliced.length > 0) {
         return sliced;
       }
@@ -875,5 +912,5 @@ export async function generateLuckyTurn(storySoFar: string): Promise<string[]> {
     }
   }
 
-  return buildFallbackLuckyTokens(storySoFar);
+  return buildFallbackLuckyTokens(storySoFar, maxTokensPerTurn);
 }

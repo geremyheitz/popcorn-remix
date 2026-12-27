@@ -1,12 +1,14 @@
 import { useState } from 'react';
 import { Check, Copy, Crown, Link2, Lock, Play, Sparkles } from 'lucide-react';
 import { PLAYER_AVATARS, PLAYER_COLORS } from '../../../shared/genres.js';
+import { formatWordLimitLabel } from '../../../shared/tokens.js';
 import type {
   GradeLevel,
   RoomState,
   TurnTimerSeconds,
   UpdateSettingsPayload,
 } from '../../../shared/types.js';
+import { WordLimitPicker } from './WordLimitPicker.js';
 
 interface LobbyScreenProps {
   room: RoomState;
@@ -197,8 +199,8 @@ export function LobbyScreen({
               Players in the Circle
             </h2>
             <p style={{ margin: '4px 0 0', color: 'var(--ink-secondary)', fontSize: '0.9rem', fontWeight: 600 }}>
-              Turns go clockwise · {formatTimerLabel(room.turnTimerSeconds)} ·{' '}
-              {formatGradeLabel(room.gradeLevel)} story
+              {formatWordLimitLabel(room.maxTokensPerTurn)} · {formatTimerLabel(room.turnTimerSeconds)} ·{' '}
+              {formatGradeLabel(room.gradeLevel)}
             </p>
           </div>
           <span className="stat-pill">
@@ -242,6 +244,13 @@ export function LobbyScreen({
                     type="button"
                     role="radio"
                     aria-checked={room.gradeLevel === opt.value}
+                    title={
+                      opt.value === 'elementary'
+                        ? '~4th grade reading level'
+                        : opt.value === 'teen'
+                          ? '~8th grade reading level'
+                          : 'Adult reading level'
+                    }
                     className={`seg-pill ${room.gradeLevel === opt.value ? 'active' : ''}`}
                     onClick={() => onUpdateSettings({ gradeLevel: opt.value })}
                   >
@@ -251,6 +260,19 @@ export function LobbyScreen({
               </div>
             ) : (
               <span className="stat-pill">{formatGradeLabel(room.gradeLevel)}</span>
+            )}
+          </div>
+
+          <div className="field-group lobby-word-limit-span">
+            <span className="field-label">Word Limit per Turn</span>
+            {isHost ? (
+              <WordLimitPicker
+                idPrefix="lobby"
+                value={room.maxTokensPerTurn}
+                onChange={(maxTokensPerTurn) => onUpdateSettings({ maxTokensPerTurn })}
+              />
+            ) : (
+              <span className="stat-pill">{formatWordLimitLabel(room.maxTokensPerTurn)}</span>
             )}
           </div>
         </div>

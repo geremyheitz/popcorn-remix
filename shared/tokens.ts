@@ -1,5 +1,3 @@
-export const MAX_TOKENS_PER_TURN = 3;
-
 export type TokenKind = 'word' | 'punctuation';
 export type PunctuationAttach = 'prev' | 'next';
 
@@ -142,23 +140,35 @@ function splitChunkIntoTokens(
   return { tokens, nextOpenQuote: runningOpenQuote };
 }
 
+export const DEFAULT_MAX_TOKENS_PER_TURN = 3;
+export const MAX_TOKENS_PER_TURN = DEFAULT_MAX_TOKENS_PER_TURN;
+
 /**
  * Parses a single-box turn entry containing words and/or punctuation (spaced or glued).
- * Each word and each punctuation mark counts as 1 token, up to MAX_TOKENS_PER_TURN (3).
+ * Each word and each punctuation mark counts as 1 token.
+ * Pass maxTokensPerTurn = 0 for unlimited tokens per turn.
  * Contractions (e.g. "don't") and hyphenated words (e.g. "ice-cream") count as 1 word.
  */
 export function parseTurnInput(
   rawInput: string,
   hasPreviousWord: boolean,
   hasOpenDoubleQuote: boolean,
+  maxTokensPerTurn: number = DEFAULT_MAX_TOKENS_PER_TURN,
 ): ParsedTurnSubmission {
   const trimmed = rawInput.trim();
+  const limitLabel =
+    maxTokensPerTurn === 0
+      ? 'your words'
+      : maxTokensPerTurn === 1
+        ? '1 word'
+        : `1–${maxTokensPerTurn} words`;
+
   if (!trimmed) {
     return {
       tokens: [],
       count: 0,
       isValid: false,
-      error: 'Type 1–3 words (or click Pass to skip your turn).',
+      error: `Type ${limitLabel} (or click Pass to skip your turn).`,
     };
   }
 
@@ -186,16 +196,18 @@ export function parseTurnInput(
       tokens: [],
       count: 0,
       isValid: false,
-      error: 'Type 1–3 words (or click Pass).',
+      error: `Type ${limitLabel} (or click Pass).`,
     };
   }
 
-  if (count > MAX_TOKENS_PER_TURN) {
+  if (maxTokensPerTurn > 0 && count > maxTokensPerTurn) {
     return {
       tokens: allTokens,
       count,
       isValid: false,
-      error: `Too many! ${count}/${MAX_TOKENS_PER_TURN} words (punctuation counts as 1 word).`,
+      error: `Too many! ${count}/${maxTokensPerTurn} ${
+        maxTokensPerTurn === 1 ? 'word' : 'words'
+      } (punctuation counts as 1).`,
     };
   }
 
@@ -248,4 +260,10 @@ export function storyEndsSentence(
     return /[.!?]["'”’)\]]*$/.test(w);
   }
   return false;
+}
+
+export function formatWordLimitLabel(maxTokensPerTurn: number): string {
+  if (maxTokensPerTurn === 0) return 'Unlimited words';
+  if (maxTokensPerTurn === 1) return '1 word/turn';
+  return `${maxTokensPerTurn} words/turn`;
 }

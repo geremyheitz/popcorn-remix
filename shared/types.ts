@@ -92,11 +92,13 @@ export interface CreateRoomPayload {
   playerId?: string;
   gradeLevel?: GradeLevel;
   turnTimerSeconds?: TurnTimerSeconds;
+  maxTokensPerTurn?: number;
 }
 
 export interface UpdateSettingsPayload {
   gradeLevel?: GradeLevel;
   turnTimerSeconds?: TurnTimerSeconds;
+  maxTokensPerTurn?: number;
 }
 
 export interface ChooseGenrePayload {

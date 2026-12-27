@@ -2018,6 +2018,40 @@ input {
   border-radius: 12px;
 }
 
+.segmented-pills-4 {
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+}
+
+.word-limit-picker {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.custom-limit-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+}
+
+.custom-limit-label {
+  font-size: 0.82rem;
+  font-weight: 700;
+  color: var(--ink-secondary);
+}
+
+.custom-limit-input {
+  width: 84px;
+  padding: 7px 10px;
+  text-align: center;
+  font-size: 0.96rem;
+}
+
+.lobby-word-limit-span {
+  grid-column: 1 / -1;
+}
+
 .seg-pill {
   padding: 7px 6px;
   font-family: var(--font-display);
